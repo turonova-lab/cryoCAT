@@ -18,8 +18,7 @@ _rlnOriginYAngst #13
 _rlnOriginZAngst #14
 _rlnClassNumber #15
 _rlnRandomSubset #16
-_ccObjectName #17
-_ccSubunitName #18
-1         	10.5      	15.2      	8.0       	-0.0      	5.0       	180.0     	1         	1.2       	0.0       	0.0       	0.0       	0.0       	0.0       	1         	1.0       	nan       	nan       
-2         	22.1      	18.3      	10.0      	45.0      	10.0      	90.0      	2         	1.2       	0.0       	0.0       	0.0       	0.0       	0.0       	2         	2.0       	nan       	nan       
+_ccObjectId #17
+1         	10.5      	15.2      	8.0       	0.0       	5.0       	-180.0    	1         	1.2       	1         	1         	0.0       	0.0       	0.0       	1         	1.0       	0.0       
+2         	22.1      	18.3      	10.0      	45.0      	10.0      	90.0      	2         	1.2       	1         	2         	0.0       	0.0       	0.0       	2         	2.0       	0.0       
 

@@ -31,5 +31,5 @@ _rlnOriginYAngst #13
 _rlnOriginZAngst #14
 _rlnClassNumber #15
 _rlnRandomSubset #16
-/path/to/0002.rec	0.0       	0.0       	0.0       	-0.0      	0.0       	-0.0      	/path/to/0002/0002_33_1.2A.mrc	1.0       	0.0       	0.0       	0.0       	0.0       	0.0       	0.0       	1.0       
+/path/to/0002.rec	0.0       	0.0       	0.0       	-0.0      	0.0       	-0.0      	/path/to/0002/0002_33_1.2A.mrc	1.0       	1         	1         	0.0       	0.0       	0.0       	0.0       	1.0       
 

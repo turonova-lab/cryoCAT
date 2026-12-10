@@ -24,5 +24,6 @@ _rlnRandomSubset #19
 _rlnLogLikeliContribution #20
 _rlnMaxValueProbDistribution #21
 _rlnNrOfSignificantSamples #22
-micrograph_01.mrc	10.5      	15.2      	8.0       	-0.0      	5.0       	180.0     	3.5       	subtomo_0001_0001.mrc	ctf_01.mrc	1.2       	1         	1         	0.0       	0.0       	0.0       	1         	1.0       	1         	-120.5    	0.98      	50        
+micrograph_01.mrc	10.5      	15.2      	8.0       	0.0       	5.0       	-180.0    	3.5       	subtomo_0001_0001.mrc	ctf_01.mrc	1.2       	1         	1         	0.0       	0.0       	0.0       	1         	1.0       	1         	-120.5    	0.98      	50        
+micrograph_02.mrc	22.1      	18.3      	10.0      	45.0      	10.0      	90.0      	4.0       	subtomo_0002_0001.mrc	ctf_02.mrc	1.2       	1         	1         	0.0       	0.0       	0.0       	2         	0.95      	2         	-110.2    	0.92      	60        
 
