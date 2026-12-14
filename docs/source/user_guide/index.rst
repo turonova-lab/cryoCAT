@@ -15,6 +15,7 @@
    Symmetries basics <symmetries_basics>
    Wedge list basics <wedgelist_basics>
    Inputs preparation and output evaluation for template matching <inputs_output_tm>
+   Command Line Interface <cli_notes>
    Starting the GUI <gui_start>
    
 ==========
@@ -32,6 +33,7 @@ The topics follow the order in which data usually moves through an analysis:
 * :doc:`symmetries_basics` explains how symmetry is handled, including splitting particles into their asymmetric subunits.
 * :doc:`wedgelist_basics` describes the wedge lists that record the missing-wedge geometry of each tomogram.
 * :doc:`inputs_output_tm` covers preparing the inputs for template matching and evaluating its outputs.
+* :doc:`cli_notes` covers CLI commands and how to construct them.
 * :doc:`gui_start` explains how to start the graphical user interface, its options, and how to run it on a remote machine.
 
 All coordinates in cryoCAT are kept in voxels, and a pixel size is used only to report values in physical units. Each page notes where this matters.
