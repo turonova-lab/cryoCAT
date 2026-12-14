@@ -4113,6 +4113,50 @@ class TestRelionMotl:
         df_v4_pixelsize_arg = rln_motl_v4_no_init_pixelsize.prepare_particles_data(pixel_size=3.0)
         assert "rlnPixelSize" not in df_v4_pixelsize_arg.columns
 
+    class TestWriteOutOpticsSizes:
+        """`write_out` must put `pixel_size` into rlnImagePixelSize and `subtomo_size` into rlnImageSize.
+
+        Regression: `write_out` once passed the two to `prepare_optics_data` by position in the wrong order, so
+        the box size received the pixel size and, when `subtomo_size` was given, the particles found no optics
+        group with their pixel size. Covers every version written by `RelionMotl.write_out` with an optics table.
+        """
+
+        @staticmethod
+        def _relion_motl(version):
+            # Three particles of one tomogram; pixel size and binning given at construction, as `load_kwargs` would.
+            em_df = Motl.create_empty_motl_df()
+            for i in range(3):
+                em_df.loc[i] = 0
+            em_df["subtomo_id"] = [1, 2, 3]
+            em_df["tomo_id"] = 1
+            em_df["x"] = [10.0, 20.0, 30.0]
+            em_df["class"] = 1
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                return RelionMotl(input_motl=em_df, version=version, pixel_size=9.656, binning=4)
+
+        @staticmethod
+        def _written_optics(motl, tmp_path, **write_kwargs):
+            # Write the motl and read back only its data_optics block.
+            path = str(tmp_path / "out.star")
+            motl.write_out(path, write_optics=True, **write_kwargs)
+            optics_df, _ = starfileio.Starfile.get_frame_and_comments(path, "data_optics")
+            return optics_df
+
+        @pytest.mark.parametrize("version", [3.1, 4.0, 5.1])
+        def test_subtomo_size_and_pixel_size_land_in_their_columns(self, version, tmp_path):
+            # Both given (the call that used to raise "No optics group has the pixel size(s) [9.656]").
+            optics_df = self._written_optics(self._relion_motl(version), tmp_path, pixel_size=9.656, subtomo_size=64)
+            assert optics_df["rlnImagePixelSize"].astype(float).tolist() == [9.656]
+            assert optics_df["rlnImageSize"].astype(float).tolist() == [64.0]
+
+        @pytest.mark.parametrize("version", [3.1, 4.0, 5.1])
+        def test_without_subtomo_size_the_box_size_stays_unset(self, version, tmp_path):
+            # Only pixel_size given: the box size must stay NaN, not take the pixel size (the bug's silent form).
+            optics_df = self._written_optics(self._relion_motl(version), tmp_path, pixel_size=9.656)
+            assert optics_df["rlnImagePixelSize"].astype(float).tolist() == [9.656]
+            assert np.isnan(optics_df["rlnImageSize"].astype(float)).all()
+
     class TestCreateOpticsGroupV31:
         def test_create_optics_group_v31_defaults(self):
             relion_motl = RelionMotl()

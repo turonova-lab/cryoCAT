@@ -4927,7 +4927,12 @@ class RelionMotl(Motl):
         version = self.version if version is None else version
         if write_optics:
             optics_df = self.prepare_optics_data(
-                use_original_entries, optics_data, version, pixel_size, subtomo_size, binning
+                use_original_entries,
+                optics_data,
+                version,
+                subtomo_size=subtomo_size,
+                pixel_size=pixel_size,
+                binning=binning,
             )
             # Only a newly built optics table assigns the particles' groups, by pixel size.
             if optics_data is None and self.optics_data is None and "rlnOpticsGroup" in relion_df.columns:
