@@ -27,7 +27,7 @@ import functools
 import inspect
 import types
 import typing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 
 import numpy as np
@@ -220,6 +220,29 @@ def _number_or_path(token: str, numbers: tuple[type, ...]) -> int | float | str:
     return token
 
 
+def _key_value_pairs(token: str) -> dict[str, str]:
+    """*token* of comma-separated ``name=value`` pairs as a dict: ``"a=x,b=y"`` → ``{"a": "x", "b": "y"}``.
+
+    The command-line form of a ``dict[str, str]`` parameter (e.g. ``extra_columns``
+    of the RELION writers).  Spaces around names and values are ignored; a pair
+    is split at its first ``=``.
+
+    Raises
+    ------
+    argparse.ArgumentTypeError
+        If the token is empty, a pair has no ``=`` or an empty name or value, or a name is given twice.
+    """
+    pairs: dict[str, str] = {}
+    for pair in token.split(","):
+        name, separator, value = (part.strip() for part in pair.partition("="))
+        if not separator or not name or not value:
+            raise argparse.ArgumentTypeError(f"expected name=value pairs separated by commas, got {pair.strip()!r}")
+        if name in pairs:
+            raise argparse.ArgumentTypeError(f"{name!r} is given more than once")
+        pairs[name] = value
+    return pairs
+
+
 def _argument(fn: Callable, name: str, annotation: Any) -> dict:
     """The ``add_argument`` type, ``nargs``, ``choices`` and ``action`` for parameter *name* of *fn*.
 
@@ -247,6 +270,10 @@ def _argument(fn: Callable, name: str, annotation: Any) -> dict:
     # int | float: a float.
     if set(members) == {int, float}:
         return {"type": float}
+
+    # dict[str, str]: comma-separated name=value pairs (a bare dict still has no command-line form).
+    if len(members) == 1 and typing.get_origin(members[0]) is dict and typing.get_args(members[0]) == (str, str):
+        return {"type": _key_value_pairs}
 
     if len(members) == 1 and typing.get_origin(members[0]) in (list, tuple) and resolve_param_type(members[0])[0] == "str":
         elements = [a for a in typing.get_args(members[0]) if a is not Ellipsis]
@@ -353,7 +380,10 @@ class _Forwarded:
     ``flags`` maps each option to its command-line flag (without ``--``).  For
     the callable's own ``**kwargs`` (``unpacked``) a given option becomes one
     of its keyword arguments; for a dict parameter it goes into that dict, and
-    ``prefix`` is ``"input"`` (constructors) or ``"output"``.
+    ``prefix`` is ``"input"`` (constructors) or ``"output"``.  A dict that is
+    not a parameter of the callable but one of the options of its ``**kwargs``
+    (``parent``, e.g. ``load_kwargs`` in ``**output_kwargs``) is given as that
+    keyword argument, so it ends up in the ``**kwargs`` as in a Python call.
     """
 
     parameter: str
@@ -361,6 +391,7 @@ class _Forwarded:
     prefix: str | None
     options: dict[str, _MotlOption]
     flags: dict[str, str]
+    parent: str | None = None
 
 
 def _loads_mdoc(command: _Command) -> bool:
@@ -385,6 +416,79 @@ def _added_names(command: _Command) -> set[str]:
 
 
 @functools.cache
+def _converter_type_parameter(command: _Command) -> str | None:
+    """The parameter *command* passes to :func:`~cryocat.core.cryomotl.motl_converter_kwargs` as ``output_motl_type``, or None.
+
+    Read from the source with :mod:`ast`: a call to ``motl_converter_kwargs``
+    that passes one of the command's own parameters as its second positional
+    argument or as ``output_motl_type=``.  That parameter decides which of the
+    converter's extra options (:data:`~cryocat.core.cryomotl.MOTL_CONVERTER_KWARGS`)
+    apply.
+    """
+    fn = command.fn
+    own = set(inspect.signature(fn).parameters)
+    for call in ast.walk(source_tree(fn)):
+        if not isinstance(call, ast.Call):
+            continue
+        if call_targets(fn, call, {}) != (cryomotl_module.motl_converter_kwargs,):
+            continue
+        passed = [k.value for k in call.keywords if k.arg == "output_motl_type"] + call.args[1:2]
+        for node in passed:
+            if isinstance(node, ast.Name) and node.id in own:
+                return node.id
+    return None
+
+
+def _converter_types(option: str) -> list[str]:
+    """The output motl types :func:`~cryocat.core.cryomotl.motl_converter_kwargs` accepts *option* for."""
+    return [motl_type for motl_type, names in cryomotl_module.MOTL_CONVERTER_KWARGS.items() if option in names]
+
+
+@functools.cache
+def _converter_version_option(converter: Callable) -> str | None:
+    """The option of :func:`~cryocat.core.cryomotl.motl_converter_kwargs` that sets the RELION version of *converter*.
+
+    *converter* is the function the RELION dicts reach (``emmotl2relion``).
+    Its own version parameter is derived as for a converter command (see
+    :func:`_version_parameter`); the option is the parameter of
+    ``motl_converter_kwargs`` it passes to *converter* under that name, read
+    from the source with :mod:`ast` -- never named here.
+    """
+    inner = _version_parameter(_Command(converter.__name__, converter, None, "function", frozenset(), None, frozenset()))
+    if inner is None:
+        return None
+    fn = cryomotl_module.motl_converter_kwargs
+    own = set(inspect.signature(fn).parameters)
+    for call in ast.walk(source_tree(fn)):
+        if isinstance(call, ast.Call) and call_targets(fn, call, {}) == (converter,):
+            for keyword in call.keywords:
+                if keyword.arg == inner and isinstance(keyword.value, ast.Name) and keyword.value.id in own:
+                    return keyword.value.id
+    return None
+
+
+def _converter_relion_type(args: dict, type_parameter: str, converter: Callable) -> tuple[str | None, str | None, Any]:
+    """The RELION motl type :func:`~cryocat.core.cryomotl.motl_converter_kwargs` writes for *args*, the flag that set it and its value.
+
+    As the converter decides it: an output type of a fixed RELION version
+    (``relion5``, ``relion5_1``) is that type; ``relion`` takes the version
+    from the converter's version option (see :func:`_converter_version_option`);
+    any other output type, or ``relion`` without a version, gives
+    ``(None, None, None)``.
+    """
+    motl_type = args.get(type_parameter)
+    if motl_type == "relion":
+        option = _converter_version_option(converter)
+        version = args.get(option) if option is not None else None
+        if version is None:
+            return None, None, None
+        return cryomotl_module.relion_version_to_type(float(version)), option, version
+    if motl_type in cryomotl_module.motl_io_types() and motl_type.startswith("relion"):
+        return motl_type, type_parameter, motl_type
+    return None, None, None
+
+
+@functools.cache
 def _forwarded(command: _Command) -> dict[str, _Forwarded]:
     """The parameters *command* passes on as ``**name`` to cryoCAT functions, with their options and flags.
 
@@ -394,11 +498,31 @@ def _forwarded(command: _Command) -> dict[str, _Forwarded]:
     offered as ``--<name>``, or ``--<kwargs>_<name>`` where ``<name>`` clashes
     with an option the command line adds.  A name that is also one of the
     callable's own parameters is not offered: Python binds it to that
-    parameter, so it can never reach the ``**kwargs``.
+    parameter, so it can never reach the ``**kwargs``.  A dict option of the
+    ``**kwargs`` that its function passes on in turn (``load_kwargs`` /
+    ``write_kwargs`` of ``emmotl2relion``, reached through
+    ``motl_converter_kwargs``) is offered like a converter's dict parameter,
+    as ``--input_<name>`` / ``--output_<name>``.
+
+    Raises
+    ------
+    ValueError
+        If the flags of such a dict option clash with another option.
     """
     parameters = inspect.signature(command.fn).parameters
     added = _added_names(command)
+    type_parameter = _converter_type_parameter(command)
     forwarded = {}
+
+    def type_hints(options: dict[str, _MotlOption], key: Callable[[str], str]) -> dict[str, _MotlOption]:
+        """*options* with the output motl types each applies to appended to its help."""
+        hinted = dict(options)
+        for option_name, option in options.items():
+            motl_types = _converter_types(key(option_name))
+            if motl_types:
+                hinted[option_name] = replace(option, help=f"{option.help} (--{type_parameter} {' or '.join(motl_types)})")
+        return hinted
+
     for name, keywords in forwarded_keywords(command.fn).items():
         options = _motl_options([(name, "forwarded", p) for p in keywords.options.values()])
         unpacked = parameters[name].kind == inspect.Parameter.VAR_KEYWORD
@@ -406,6 +530,9 @@ def _forwarded(command: _Command) -> dict[str, _Forwarded]:
             options = {n: o for n, o in options.items() if n not in parameters}
         if not options:
             continue
+        converter = unpacked and type_parameter is not None and cryomotl_module.motl_converter_kwargs in keywords.targets
+        if converter:
+            options = type_hints(options, lambda option_name: option_name)
         if unpacked:
             prefix = None
             flags = {n: f"{name}_{n}" if n in added else n for n in options}
@@ -413,6 +540,28 @@ def _forwarded(command: _Command) -> dict[str, _Forwarded]:
             prefix = "input" if all(inspect.isclass(t) for t in keywords.targets) else "output"
             flags = {n: f"{prefix}_{n}" for n in options}
         forwarded[name] = _Forwarded(name, unpacked, prefix, options, flags)
+        if not unpacked:
+            continue
+        for dict_name, parameter in keywords.options.items():
+            if dict_name in options or dict_name in parameters or not inspect.isfunction(parameter.owner):
+                continue
+            inner = forwarded_keywords(parameter.owner).get(dict_name)
+            if inner is None:
+                continue
+            nested = _motl_options([(dict_name, "forwarded", p) for p in inner.options.values()])
+            if not nested:
+                continue
+            nested_prefix = "input" if all(inspect.isclass(t) for t in inner.targets) else "output"
+            nested_flags = {n: f"{nested_prefix}_{n}" for n in nested}
+            used = set(added) | set(parameters) | {f for passed in forwarded.values() for f in passed.flags.values()}
+            clash = used & set(nested_flags.values())
+            if clash:
+                raise ValueError(
+                    f"{command.qualname}: the options of {dict_name} in **{name} clash with {sorted(clash)}"
+                )
+            if converter:
+                nested = type_hints(nested, lambda option_name: dict_name)
+            forwarded[dict_name] = _Forwarded(dict_name, False, nested_prefix, nested, nested_flags, parent=name)
     return forwarded
 
 
@@ -429,7 +578,7 @@ def _version_parameter(command: _Command) -> str | None:
     ValueError
         If more than one parameter qualifies.
     """
-    dicts = {name for name, f in _forwarded(command).items() if not f.unpacked}
+    dicts = {name for name, f in _forwarded(command).items() if not f.unpacked and f.parent is None}
     if not dicts:
         return None
     fn = command.fn
@@ -635,22 +784,49 @@ def _invocation(parser: argparse.ArgumentParser, command: _Command, args: dict) 
     version_parameter = _version_parameter(command)
     version = args.get(version_parameter) if version_parameter else None
     relion_type = cryomotl_module.relion_version_to_type(version) if version is not None else None
+    type_parameter = _converter_type_parameter(command)
+    converter_given: dict[str, str] = {}  # converter option given -> the flag it was given with
     for name, passed in _forwarded(command).items():
         given = _given_options(parser, args, "", passed.options, name, passed.flags)
         values = {k: v for destination in given.values() for k, v in destination.items()}
+        reaches_converter = type_parameter is not None and (
+            cryomotl_module.motl_converter_kwargs in forwarded_keywords(command.fn)[passed.parent or name].targets
+        )
+        if reaches_converter and passed.parent is None:
+            converter_given.update({option: passed.flags[option] for option in values})
+        elif reaches_converter and values:
+            # A nested dict (load_kwargs / write_kwargs) is one converter option, whichever of its flags was given.
+            converter_given[name] = passed.flags[next(iter(values))]
         if passed.unpacked:
             args.update(values)
             continue
-        if relion_type is not None:
+        checked_type, checked_flag, checked_version = relion_type, version_parameter, version
+        if passed.parent is not None and type_parameter is not None:
+            # Runs after the **kwargs entry it belongs to, so a given version option is already in args.
+            converter = forwarded_keywords(command.fn)[passed.parent].options[name].owner
+            checked_type, checked_flag, checked_version = _converter_relion_type(args, type_parameter, converter)
+        if checked_type is not None:
             accepted = (
-                cryomotl_module.motl_read_parameters(relion_type) if passed.prefix == "input"
-                else cryomotl_module.motl_write_parameters(relion_type)[1]
+                cryomotl_module.motl_read_parameters(checked_type) if passed.prefix == "input"
+                else cryomotl_module.motl_write_parameters(checked_type)[1]
             )
             for option in values:
                 if option not in accepted:
-                    parser.error(f"--{passed.flags[option]} does not apply to --{version_parameter} {version}")
+                    parser.error(f"--{passed.flags[option]} does not apply to --{checked_flag} {checked_version}")
         if values:
             args[name] = values
+    if converter_given:
+        # The check motl_converter_kwargs makes after the command's work, made before it.  Its own
+        # parameters (the RELION version) are left alone: for another type it only warns and ignores them.
+        motl_type = args.get(type_parameter)
+        valid = cryomotl_module.MOTL_CONVERTER_KWARGS.get(motl_type, [])
+        own = inspect.signature(cryomotl_module.motl_converter_kwargs).parameters
+        for option, flag in converter_given.items():
+            if option not in valid and option not in own:
+                parser.error(
+                    f"--{flag} applies only to --{type_parameter} {' or '.join(_converter_types(option))}, "
+                    f"not {motl_type}"
+                )
     return _Invocation(args, destination, read, write, writes_itself)
 
 

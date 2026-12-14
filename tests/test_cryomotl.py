@@ -6507,6 +6507,22 @@ class TestMotlConverterKwargs:
         )
         assert isinstance(output_motl, expected_output_motl_type)
 
+    def test_converter_kwargs_table_covers_every_motl_type(self):
+        # The CLI reads MOTL_CONVERTER_KWARGS to reject an option for the wrong --output_motl_type
+        # before running; every type the converter accepts must have an entry there.
+        assert set(cryomotl.MOTL_CONVERTER_KWARGS) == set(cryomotl.motl_io_types())
+
+    @pytest.mark.parametrize("output_motl_type", ["emmotl", "mod", "stopgap", "dynamo"])
+    def test_converter_rejects_exactly_what_the_table_does_not_list(self, sample_motl_data1, output_motl_type):
+        # motl_converter_kwargs checks the given kwargs against MOTL_CONVERTER_KWARGS: an option listed
+        # only for another type is rejected (the same verdict the CLI gives up front).
+        listed = cryomotl.MOTL_CONVERTER_KWARGS[output_motl_type]
+        foreign = next(
+            name for names in cryomotl.MOTL_CONVERTER_KWARGS.values() for name in names if name not in listed
+        )
+        with pytest.raises(ValueError, match="Got invalid output kwargs"):
+            cryomotl.motl_converter_kwargs(sample_motl_data1, output_motl_type=output_motl_type, **{foreign: None})
+
 
 class TestRandomizeAngles:
     """Tests for Motl.randomize_angles."""

@@ -354,7 +354,21 @@ def test_name_of_own_parameter_is_not_offered():
     ("cc_cryomask", "spherical_mask", {"pixel_size", "transpose", "overwrite"}),
     ("cc_cryomask", "generate_mask", {"pixel_size", "transpose", "overwrite"}),
     ("cc_cryomotl", "save_to", {"motl_type"}),
-    ("cc_tmana", "scores_extract_particles", {"relion_version"}),
+    ("cc_tmana", "scores_extract_particles", {
+        # motl_converter_kwargs' own option and the converters' options reached through **output_kwargs
+        "relion_version", "mod_prefix", "mod_suffix", "update_coordinates", "reset_index", "flip_handedness",
+        "tomo_dim",
+        # emmotl2relion's load_kwargs / write_kwargs, offered as for cc_cryomotl emmotl2relion
+        "input_pixel_size", "input_binning", "input_tomo_format", "input_subtomo_format", "input_input_tomograms",
+        "input_tomo_idx", "output_write_optics", "output_tomo_format", "output_subtomo_format",
+        "output_use_original_entries", "output_keep_all_entries", "output_version", "output_binning",
+        "output_pixel_size", "output_optics_data", "output_subtomo_size", "output_convert",
+        "output_extra_columns",  # dict[str, str], given as name=value pairs
+    }),
+    # Motl.load passes **kwargs to the RELION reader of the chosen motl_type
+    ("cc_cryomotl", "recenter_to_subparticle", {
+        "pixel_size", "binning", "tomo_format", "subtomo_format", "input_tomograms", "tomo_idx",
+    }),
     ("cc_tiltstack", "bin", {"pixel_size", "overwrite"}),
 ])
 def test_forwarding_functions_offer_target_options(command, subcommand, flags):
@@ -395,6 +409,7 @@ def test_converter_flags_unchanged():
         "input_tomo_idx", "output_write_optics", "output_tomo_format", "output_subtomo_format",
         "output_use_original_entries", "output_keep_all_entries", "output_version", "output_binning",
         "output_pixel_size", "output_optics_data", "output_subtomo_size", "output_convert",
+        "output_extra_columns",  # dict[str, str], given as name=value pairs
     }
     assert _forwarded_flags("cc_cryomotl", "relion2emmotl") == {
         "input_tomo_format", "input_subtomo_format", "input_input_tomograms", "input_tomo_idx",
@@ -550,3 +565,216 @@ def test_mdoc_write_option_reaches_write():
     ])
     assert invocation.write == ("mdoc", {}, {"overwrite": True})
     assert "overwrite" not in invocation.kwargs
+
+
+# ---------------------------------------------------------------------------
+# Converter options of **output_kwargs (scores_extract_particles -> motl_converter_kwargs)
+# ---------------------------------------------------------------------------
+
+# The required arguments of cc_tmana scores_extract_particles; parse-level tests never read these files.
+_SCORES = [
+    "scores_extract_particles", "--scores_map", "s.mrc", "--angles_map", "a.mrc", "--angles_list", "l.txt",
+    "--tomo_id", "1", "--particle_diameter", "10",
+]
+
+
+def test_converter_type_parameter_is_derived():
+    # The parameter scores_extract_particles passes to motl_converter_kwargs as output_motl_type is found
+    # in its source; a command that never calls the converter has none, so nothing changes for it.
+    assert cli._converter_type_parameter(_subcommands("cc_tmana")[1]["scores_extract_particles"]) == "output_motl_type"
+    assert cli._converter_type_parameter(_subcommands("cc_cryomap")[1]["em2mrc"]) is None
+
+
+def test_converter_version_option_is_derived():
+    # cli.py never names the RELION version option (see test_version_parameter_is_derived): it is the
+    # motl_converter_kwargs parameter passed to emmotl2relion as that converter's own version parameter.
+    from cryocat.core import cryomotl
+
+    assert cli._converter_version_option(cryomotl.emmotl2relion) == "relion_version"
+
+
+@pytest.mark.parametrize("argv, expected", [
+    (["--output_motl_type", "mod", "--mod_prefix", "tomo_"], {"mod_prefix": "tomo_"}),
+    (["--output_motl_type", "stopgap", "--reset_index", "true"], {"reset_index": True}),
+    (["--output_motl_type", "relion", "--relion_version", "3.1", "--tomo_dim", "40,40,40", "--flip_handedness", "true"],
+     {"relion_version": "3.1", "tomo_dim": [40, 40, 40], "flip_handedness": True}),
+    # The RELION reader/writer options are collected into the dicts emmotl2relion takes.
+    (["--output_motl_type", "relion", "--relion_version", "4.0", "--input_pixel_size", "2.17",
+      "--output_write_optics", "true"],
+     {"relion_version": "4.0", "load_kwargs": {"pixel_size": 2.17}, "write_kwargs": {"write_optics": True}}),
+])
+def test_converter_option_reaches_the_call(argv, expected):
+    # The command line builds the same keyword arguments a Python call would pass into **output_kwargs.
+    kwargs = _invocation("cc_tmana", [*_SCORES, *argv]).kwargs
+    assert {name: kwargs[name] for name in expected} == expected
+
+
+@pytest.mark.parametrize("argv", [
+    ["--output_motl_type", "relion", "--relion_version", "4.0", "--mod_prefix", "tomo_"],
+    ["--output_motl_type", "mod", "--reset_index", "true"],
+    ["--output_motl_type", "stopgap", "--input_pixel_size", "2.17"],  # a load_kwargs option
+])
+def test_converter_option_of_another_type_is_rejected(argv, monkeypatch):
+    # motl_converter_kwargs would raise after the whole extraction; the command line refuses up front (exit 2).
+    assert _run("cc_tmana", [*_SCORES, *argv], monkeypatch) == 2
+
+
+@pytest.mark.parametrize("argv, accepted", [
+    (["--output_motl_type", "relion", "--relion_version", "4.0"], False),
+    (["--output_motl_type", "relion", "--relion_version", "5.0"], True),
+    (["--output_motl_type", "relion5"], True),
+])
+def test_relion_dict_option_is_checked_against_the_version(argv, accepted, monkeypatch):
+    # input_tomograms exists only for RELION 5; the version is taken as motl_converter_kwargs takes it:
+    # from the version option for "relion", fixed by the type for "relion5".
+    full = [*_SCORES, *argv, "--input_input_tomograms", "tomos.star"]
+    if accepted:
+        assert _invocation("cc_tmana", full).kwargs["load_kwargs"] == {"input_tomograms": "tomos.star"}
+    else:
+        assert _run("cc_tmana", full, monkeypatch) == 2
+
+
+def test_relion_version_with_another_type_is_passed_on():
+    # In Python motl_converter_kwargs only warns and ignores a version for a non-RELION type:
+    # the command line is not stricter than that.
+    kwargs = _invocation("cc_tmana", [*_SCORES, "--relion_version", "4.0"]).kwargs
+    assert kwargs["output_motl_type"] == "emmotl"
+    assert kwargs["relion_version"] == "4.0"
+
+
+def test_relion_dict_flags_match_the_converter_command():
+    # load_kwargs / write_kwargs reached through **output_kwargs get exactly the flags of the same dicts
+    # of cc_cryomotl emmotl2relion, so flags carry over between the two commands.
+    scores = cli._forwarded(_subcommands("cc_tmana")[1]["scores_extract_particles"])
+    converter = cli._forwarded(_subcommands("cc_cryomotl")[1]["emmotl2relion"])
+    for name in ("load_kwargs", "write_kwargs"):
+        assert scores[name].parent == "output_kwargs"
+        assert scores[name].flags == converter[name].flags
+
+
+def test_recenter_to_subparticle_load_option_reaches_motl_load():
+    # recenter_to_subparticle passes **kwargs to Motl.load, which hands them to the RELION reader of
+    # --motl_type: the reader options given on the command line arrive as those keyword arguments.
+    kwargs = _invocation("cc_cryomotl", [
+        "recenter_to_subparticle", "--input_motl", "in.star", "--input_map", "mask.mrc", "--motl_type", "relion",
+        "--output_motl", "out.star", "--pixel_size", "2.17", "--binning", "2",
+    ]).kwargs
+    assert kwargs["pixel_size"] == 2.17
+    assert kwargs["binning"] == 2
+
+
+@pytest.fixture
+def scores_data(tmp_path):
+    """A small synthetic template-matching result: a 40^3 scores map with four clear peaks, an angles map
+    and an angle list (no repository test data is used)."""
+    import numpy as np
+
+    from cryocat.core import cryomap
+    from cryocat.utils import geom
+
+    rng = np.random.default_rng(0)
+    scores = (rng.random((40, 40, 40)) * 0.1).astype(np.float32)
+    for x, y, z in [(8, 8, 8), (30, 10, 20), (20, 30, 30), (10, 28, 12)]:
+        scores[x, y, z] = 1.0
+    angle_list = geom.generate_angles(30, 10, output_path=str(tmp_path / "angles.txt"))
+    angles = rng.integers(0, len(angle_list), (40, 40, 40)).astype(np.float32)
+    cryomap.write(scores, str(tmp_path / "scores.em"))
+    cryomap.write(angles, str(tmp_path / "angles.em"))
+    return {
+        "scores_map": str(tmp_path / "scores.em"), "angles_map": str(tmp_path / "angles.em"),
+        "angles_list": str(tmp_path / "angles.txt"), "tomo_id": 3, "particle_diameter": 6, "scores_threshold": 0.5,
+    }
+
+
+@pytest.mark.parametrize("motl_type, python_kwargs, flags, file_name", [
+    ("stopgap", {"reset_index": True}, ["--reset_index", "true"], "out.star"),
+    ("relion", {"relion_version": "4.0", "load_kwargs": {"pixel_size": 2.17, "binning": 2.0},
+                "write_kwargs": {"write_optics": True}},
+     ["--relion_version", "4.0", "--input_pixel_size", "2.17", "--input_binning", "2", "--output_write_optics", "true"],
+     "out.star"),
+    ("relion", {"relion_version": "3.1", "tomo_dim": [40, 40, 40], "flip_handedness": True},
+     ["--relion_version", "3.1", "--tomo_dim", "40,40,40", "--flip_handedness", "true"], "out.star"),
+    ("mod", {"mod_prefix": "tomo_"}, ["--mod_prefix", "tomo_"], "out_003.mod"),
+    # extra_columns: a dict[str, str] of the RELION writer, given as comma-separated name=value pairs
+    ("relion", {"relion_version": "4.0", "load_kwargs": {"binning": 2.0},
+                "write_kwargs": {"extra_columns": {"object_id": "ccObjectId", "class": "ccClass"}}},
+     ["--relion_version", "4.0", "--input_binning", "2", "--output_extra_columns", "object_id=ccObjectId,class=ccClass"],
+     "out.star"),
+])
+def test_scores_extract_particles_cli_writes_what_python_writes(
+    scores_data, tmp_path, monkeypatch, motl_type, python_kwargs, flags, file_name
+):
+    # The goal of the converter options: cc_tmana scores_extract_particles with flags writes exactly the
+    # file the Python call writes with the same **output_kwargs (compared byte for byte).
+    from cryocat.analysis import tmana
+
+    python_out, cli_out = tmp_path / "python", tmp_path / "cli"
+    python_out.mkdir()
+    cli_out.mkdir()
+    tmana.scores_extract_particles(
+        **scores_data, output_motl_type=motl_type, output_path=str(python_out / file_name), **python_kwargs
+    )
+    argv = ["scores_extract_particles", *(token for k, v in scores_data.items() for token in (f"--{k}", str(v))),
+            "--output_motl_type", motl_type, "--output_path", str(cli_out / file_name), *flags]
+    monkeypatch.setattr(sys, "argv", ["cc_tmana", *argv])
+    cli.tmana()
+    assert sorted(p.name for p in cli_out.iterdir()) == sorted(p.name for p in python_out.iterdir())
+    for written in python_out.iterdir():
+        assert (cli_out / written.name).read_bytes() == written.read_bytes()
+
+
+# ---------------------------------------------------------------------------
+# dict[str, str] options as comma-separated name=value pairs (extra_columns of the RELION writers)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("token, expected", [
+    ("object_id=ccObjectId,geom2=ccGeom2", {"object_id": "ccObjectId", "geom2": "ccGeom2"}),
+    (" object_id = ccObjectId , geom2=ccGeom2 ", {"object_id": "ccObjectId", "geom2": "ccGeom2"}),  # spaces ignored
+    ("a=x=y", {"a": "x=y"}),  # split at the first "="
+    ("a=x", {"a": "x"}),
+])
+def test_key_value_pairs_parses_comma_separated_pairs(token, expected):
+    # One command-line token becomes the dict a Python caller would pass.
+    assert cli._key_value_pairs(token) == expected
+
+
+@pytest.mark.parametrize("token", ["object_id", "object_id=", "=ccX", "", "a=x,,b=y", "a=x,a=y"])
+def test_key_value_pairs_rejects_malformed_input(token):
+    # No "=", an empty name or value, an empty pair, or a name given twice (most likely a typo):
+    # ArgumentTypeError is what argparse turns into a usage message and exit code 2.
+    with pytest.raises(argparse.ArgumentTypeError):
+        cli._key_value_pairs(token)
+
+
+def test_only_dict_str_str_gets_the_pairs_form():
+    # dict[str, str] gets the name=value form; a bare dict (load_kwargs / write_kwargs) still has none,
+    # so those keep being expanded into one flag per option.
+    def sample(mapping: dict[str, str] | None = None, options: dict | None = None):
+        pass
+
+    assert cli._argument(sample, "mapping", dict[str, str] | None) == {"type": cli._key_value_pairs}
+    with pytest.raises(ValueError, match="no command-line form"):
+        cli._argument(sample, "options", dict | None)
+
+
+@pytest.mark.parametrize("command, argv, where", [
+    ("cc_tmana", [*_SCORES, "--output_motl_type", "relion", "--relion_version", "4.0"], "kwargs"),
+    ("cc_cryomotl", ["emmotl2relion", "--input_motl", "in.em", "--relion_version", "4.0", "--output_path", "o.star"],
+     "kwargs"),
+    ("cc_cryomotl", ["flip_handedness", "--input_motl", "in.em", "--output_motl", "o.star", "--output_type", "relion"],
+     "writer"),
+])
+def test_extra_columns_reaches_the_writer(command, argv, where):
+    # The three routes of the flag: write_kwargs of scores_extract_particles (through **output_kwargs),
+    # write_kwargs of the emmotl2relion converter, and the RELION writer of a motl-output command.
+    invocation = _invocation(command, [*argv, "--output_extra_columns", "object_id=ccObjectId,geom2=ccGeom2"])
+    given = invocation.kwargs["write_kwargs"] if where == "kwargs" else invocation.write[2]
+    assert given["extra_columns"] == {"object_id": "ccObjectId", "geom2": "ccGeom2"}
+
+
+def test_malformed_extra_columns_exits_with_a_usage_error(monkeypatch):
+    # A pair without "=" on the real command: a usage error (exit 2), nothing is run.
+    argv = ["emmotl2relion", "--input_motl", "in.em", "--relion_version", "4.0", "--output_path", "o.star",
+            "--output_extra_columns", "object_id"]
+    assert _run("cc_cryomotl", argv, monkeypatch) == 2

@@ -7075,6 +7075,18 @@ def mod2emmotl(
     return em_motl
 
 
+# The extra keyword arguments motl_converter_kwargs accepts for each output motl type (read by the CLI too).
+MOTL_CONVERTER_KWARGS: dict[str, list[str]] = {
+    "emmotl": [],
+    "mod": ["mod_prefix", "mod_suffix"],
+    "stopgap": ["update_coordinates", "reset_index"],
+    "dynamo": [],
+    "relion": ["flip_handedness", "tomo_dim", "load_kwargs", "write_kwargs"],
+}
+MOTL_CONVERTER_KWARGS["relion5"] = MOTL_CONVERTER_KWARGS["relion"]
+MOTL_CONVERTER_KWARGS["relion5_1"] = MOTL_CONVERTER_KWARGS["relion"]
+
+
 def motl_converter_kwargs(
     input_motl: "MotlSource",
     output_motl_type: MotlType | None = "emmotl",
@@ -7118,15 +7130,7 @@ def motl_converter_kwargs(
         If the provided relion_version is ignored due to the specified output_motl_type being "relion5" or "relion5_1", or if a relion_version is provided but not relevant for the specified output_motl_type.
     """
     # map motl types and acceptable kwargs
-    motl_type_to_kwargs = {
-        "emmotl": [],
-        "mod": ["mod_prefix", "mod_suffix"],
-        "stopgap": ["update_coordinates", "reset_index"],
-        "dynamo": [],
-        "relion": ["flip_handedness", "tomo_dim", "load_kwargs", "write_kwargs"],
-    }
-    motl_type_to_kwargs["relion5"] = motl_type_to_kwargs["relion"]
-    motl_type_to_kwargs["relion5_1"] = motl_type_to_kwargs["relion"]
+    motl_type_to_kwargs = MOTL_CONVERTER_KWARGS
 
     # check for valid MotlType for the output
     if output_motl_type is not None and output_motl_type not in motl_type_to_kwargs:

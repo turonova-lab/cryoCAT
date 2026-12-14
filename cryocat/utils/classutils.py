@@ -776,8 +776,24 @@ def merged_parameter(declarations: list[DerivedParameter]) -> DerivedParameter:
     return DerivedParameter(first.name, annotation, first.default, first.description, first.source, first.owner)
 
 
+def _filters(comprehension: ast.DictComp, name: str) -> bool:
+    """True for ``{k: name[k] for k in ...}``: a subset of *name* under its own keys (with optional ``if`` filters)."""
+    if len(comprehension.generators) != 1:
+        return False
+    target = comprehension.generators[0].target
+    if not isinstance(target, ast.Name):
+        return False
+    key, value = comprehension.key, comprehension.value
+    return (
+        isinstance(key, ast.Name) and key.id == target.id
+        and isinstance(value, ast.Subscript) and isinstance(value.value, ast.Name) and value.value.id == name
+        and isinstance(value.slice, ast.Name) and value.slice.id == target.id
+    )
+
+
 def _unpacks(call: ast.Call, name: str) -> bool:
-    """True when *call* passes *name* on as ``**name`` or inside an unpacked dict literal ``**{..., **name}``."""
+    """True when *call* passes *name* on as ``**name``, inside an unpacked dict literal ``**{..., **name}``,
+    or as a filtered subset of it ``**{k: name[k] for k in ...}``."""
     for keyword in call.keywords:
         if keyword.arg is not None:
             continue
@@ -787,6 +803,8 @@ def _unpacks(call: ast.Call, name: str) -> bool:
             key is None and isinstance(value, ast.Name) and value.id == name
             for key, value in zip(keyword.value.keys, keyword.value.values)
         ):
+            return True
+        if isinstance(keyword.value, ast.DictComp) and _filters(keyword.value, name):
             return True
     return False
 
@@ -946,9 +964,11 @@ def forwarded_keywords(fn: Callable) -> dict[str, ForwardedKeywords]:
     The options are the named parameters of every target, except those the
     calls fill by position or name themselves, or write as constant keys of a
     local dict the keywords are merged into first.  A single target that
-    passes its own ``**kwargs`` on is followed the same way, as long as that
-    again reaches a single cryoCAT function; the names passed explicitly along
-    the chain stay excluded.  The returned dict is shared: do not change it.
+    passes its own ``**kwargs`` on is followed the same way; the names passed
+    explicitly along the chain stay excluded.  When it passes them on to
+    several cryoCAT functions (e.g. one per branch of an ``if``), the options
+    of all of them are taken and the chain ends there.  The returned dict is
+    shared: do not change it.
     """
     tree = source_tree(fn)
     result = {}
@@ -985,8 +1005,18 @@ def forwarded_keywords(fn: Callable) -> dict[str, ForwardedKeywords]:
             if not following:
                 unresolved = f"{current.__qualname__} passes **{var_keyword[0]} on only through a variable"
             elif len(following) > 1:
-                names = ", ".join(t.__qualname__ for t in following)
-                unresolved = f"{current.__qualname__} passes **{var_keyword[0]} on to more than one target ({names})"
+                for _, call in inner:
+                    explicit |= explicit_keywords(call)
+                for target in following:
+                    chained.append(target)
+                    declare(target, [call for t, call in inner if t is target])
+                open_ends = [
+                    t.__qualname__ for t in following
+                    if any(p.kind == p.VAR_KEYWORD for p in inspect.signature(t).parameters.values())
+                ]
+                if open_ends:
+                    unresolved = f"{current.__qualname__} passes **{var_keyword[0]} on to more than one target; " \
+                                 f"not followed past {', '.join(open_ends)}"
             else:
                 for _, call in inner:
                     explicit |= explicit_keywords(call)

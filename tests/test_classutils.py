@@ -4,10 +4,13 @@ import sys
 from unittest.mock import patch, MagicMock
 import numpy as np
 
+import ast
 import inspect
 import typing
 
 from cryocat.utils.classutils import (
+    _unpacks,
+    forwarded_keywords,
     filter_strings,
     get_class_names_by_parent,
     get_class_names_by_prefix,
@@ -587,3 +590,57 @@ def test_as_list(input_val, expected):
 def test_as_list_returns_same_list_object():
     original = [1, 2, 3]
     assert as_list(original) is original
+
+
+# ---------------------------------------------------------------------------
+# forwarded_keywords: **kwargs passed on as a filtered dict comprehension,
+# to several functions (motl_converter_kwargs -> emmotl2mod / emmotl2stopgap / emmotl2relion)
+# ---------------------------------------------------------------------------
+
+
+def _call(source):
+    """The ast.Call node of a one-line call expression."""
+    return ast.parse(source).body[0].value
+
+
+def test_unpacks_recognises_a_filtered_subset_of_the_kwargs():
+    # {k: kw[k] for k in ... if ...} hands on part of kw under its own keys: it passes kw on.
+    assert _unpacks(_call("f(x, **{k: kw[k] for k in names if k in kw})"), "kw")
+
+
+@pytest.mark.parametrize("source", [
+    "f(**{'p_' + k: kw[k] for k in names})",   # renamed keys: no longer the target's parameter names
+    "f(**{k: kw[k] * 2 for k in names})",      # computed values
+    "f(**{k: other[k] for k in names})",       # a subset of another dict
+    "f(**{k: kw[j] for k, j in pairs})",       # key and lookup differ
+])
+def test_unpacks_rejects_look_alike_comprehensions(source):
+    # Only the exact filtered-subset shape counts; anything looser could offer options the target never gets.
+    assert not _unpacks(_call(source), "kw")
+
+
+def test_forwarded_keywords_follow_the_converter_into_every_branch():
+    # scores_extract_particles passes **output_kwargs to motl_converter_kwargs, which passes them on
+    # (filtered per output type) to three converters: the options of all three are reached.
+    from cryocat.analysis import tmana
+    from cryocat.core import cryomotl
+
+    keywords = forwarded_keywords(tmana.scores_extract_particles)["output_kwargs"]
+    assert keywords.targets == (cryomotl.motl_converter_kwargs,)
+    assert keywords.chained == (cryomotl.emmotl2mod, cryomotl.emmotl2stopgap, cryomotl.emmotl2relion)
+    assert keywords.unresolved is None
+    assert set(keywords.options) == {
+        "relion_version",                          # motl_converter_kwargs' own parameter
+        "mod_prefix", "mod_suffix",                # emmotl2mod
+        "update_coordinates", "reset_index",       # emmotl2stopgap
+        "flip_handedness", "tomo_dim", "load_kwargs", "write_kwargs",  # emmotl2relion
+    }
+
+
+def test_forwarded_keywords_exclude_what_the_converter_passes_itself():
+    # The converters get input_motl by position and output_path by name from motl_converter_kwargs,
+    # and output_motl_type is motl_converter_kwargs' own parameter: none can be set through **output_kwargs.
+    from cryocat.analysis import tmana
+
+    options = forwarded_keywords(tmana.scores_extract_particles)["output_kwargs"].options
+    assert not {"input_motl", "output_path", "output_motl_type"} & set(options)
