@@ -86,4 +86,4 @@ Example for cryomotl:
 
     cc_cryomotl randomize_angles --input_motl path/to/input.star --input_type relion --input_version 3.0 --input_pixel_size 9.656 --input_binning 4 --input_tomo_format '$xxx.tomostar' --output_type relion --output_version 3.0 --output_tomo_format '$xxx.tomostar' --output_write_optics False --output_motl path/to/output.star
 
-Additional examples are provided in other user guides (see ["Inputs preparation and output evaluation for template matching"](./inputs_output_tm.ipynb), [Wedge list basics](./wedgelist_basics.ipynb)).
+Additional examples are provided in other user guides (see "Inputs preparation and output evaluation for template matching", "Wedge list basics").
