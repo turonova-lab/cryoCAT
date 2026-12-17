@@ -912,6 +912,29 @@ def test_symmetrize_volume_dihedral_differs_from_cyclic():
     assert d3.max() == pytest.approx(c3.max() / 2, rel=0.02)  # 6 copies instead of 3
 
 
+@pytest.mark.parametrize(
+    "symmetry, flip_axes, symmetric",
+    [
+        ("D2", (1, 2), True),  # half-turn about x
+        ("D2", (0, 2), True),  # half-turn about y
+        ("D2", (0, 1), True),  # half-turn about z
+        ("D3", (1, 2), True),  # half-turn about x: a 2-fold of D3
+        ("D3", (0, 2), False),  # about y: not a 2-fold of D3 (it was in the layout used until 2026-12-17)
+    ],
+)
+def test_symmetrize_volume_dihedral_two_folds_along_x(symmetry, flip_axes, symmetric):
+    # Since 2026-12-17 D_n has a 2-fold axis along x (ChimeraX/RELION convention). A half-turn
+    # about a coordinate axis through the box centre is a plain flip of the other two array axes
+    # (array axis 0 = x; odd box, so the centre n_box // 2 is a voxel); the check therefore does
+    # not rely on the rotation code used by symmetrize_volume.
+    n_box = 33
+    centre = np.array([n_box // 2] * 3, float)
+    vol = _gaussian_blobs([centre + [8.0, 3.0, 5.0]], n_box)  # one blob off every symmetry axis
+    out = symmetrize_volume(vol, symmetry)
+    corr = np.corrcoef(out.ravel(), np.flip(out, axis=flip_axes).ravel())[0, 1]
+    assert (corr > 0.999) == symmetric
+
+
 @pytest.mark.parametrize("symmetry", [5, "5", "C5"])
 def test_symmetrize_volume_accepts_cyclic_forms(symmetry):
     # An int, a numeric string (accepted before the fix) and "Cn" are equivalent.

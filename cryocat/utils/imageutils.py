@@ -1424,7 +1424,7 @@ def symmetrize_volume(volume: np.ndarray, symmetry: Symmetry) -> np.ndarray:
     -----
     The volume must be in cryoCAT's canonical orientation for the group,
     with the symmetry centre at the box centre (``shape // 2``): C_n/D_n
-    n-fold axis along z (D_n 2-folds at ``90/n`` degrees from x), T/I
+    n-fold axis along z (D_n with a 2-fold axis along x), T/I
     2-folds and O 4-folds along x, y, z (see :mod:`cryocat.utils.symmetry`).
     Voxels turned in from outside the box are zero, so the corners of the
     box are attenuated.

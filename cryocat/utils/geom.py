@@ -2619,16 +2619,18 @@ def generate_angles(
     symmetry canonical axes                                 ChimeraX
     ======== ============================================= ===================
     C_n      n-fold along z                                 ``Cn``
-    D_n      n-fold along z; 2-folds in the xy-plane at     ``Dn`` turned by
-             ``90/n`` degrees from x (e.g. D2: 45°, 135°)   ``90/n`` about z
+    D_n      n-fold along z; a 2-fold along x               ``Dn``
+             (e.g. D2: 2-folds along x, y, z)
     T        2-folds along x, y, z                          ``T``, ``222``
     O        4-folds along x, y, z                          ``O``
     I        2-folds along x, y, z; 5-folds in yz-plane     ``I``, ``222``
     ======== ============================================= ===================
 
-    ChimeraX puts a D_n 2-fold axis along x. A D_n template aligned to
-    ChimeraX's convention must therefore be turned by a further ``90/n``
-    degrees about z (either direction) to match cryoCAT's.
+    Until 2026-12-17 cryoCAT placed the D_n 2-fold axes ``90/n`` degrees
+    from x (ChimeraX's ``Dn`` turned by ``90/n`` about z), so "Dn" angle
+    lists differ from that date. A D_n template aligned to the old
+    convention must be turned by ``90/n`` degrees about z (either direction)
+    to match the current one.
 
     Whether a template already is in a standard orientation can be checked
     with ChimeraX ``measure symmetry`` (it tests only standard orientations,

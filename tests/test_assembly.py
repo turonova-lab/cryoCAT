@@ -2643,6 +2643,29 @@ class TestDnComplex:
         assert len(dn._ring_group_columns) == 3
         assert dn._ring_group_columns[2] == "geom5"
 
+    def test_split_particle_rings_match_subunit_numbering(self):
+        """Integration: Motl.split_in_asymmetric_subunits('D6') numbers ring 1 of DnComplex as 1..6.
+
+        Since 2026-12-17 the D_n rotations come in two blocks (top ring, then bottom ring), so a
+        particle split with a subunit above its equator gets subunits 1..n in the top ring and
+        n+1..2n in the bottom ring; DnComplex.split_rings must label them ring 1 and ring 2.
+        """
+        # One particle spun about z only (theta = 0), so its "up" is the tomogram's +z, the axis
+        # split_rings uses to tell the rings apart.
+        row = {c: 0.0 for c in cryomotl.Motl.motl_columns}
+        row.update(x=100.0, y=100.0, z=100.0, tomo_id=1.0, object_id=1.0, subtomo_id=1.0, phi=40.0)
+        particle = cryomotl.Motl(pd.DataFrame([row])[cryomotl.Motl.motl_columns])
+
+        split = particle.split_in_asymmetric_subunits("D6", np.array([20.0, 0.0, 10.0]))
+        dn = assembly.DnComplex(split, "D6")
+        # geom5 already holds the original subtomo ids written by the split, so use geom3
+        dn.split_rings(ring_column="geom3")
+
+        df = dn.motl.df
+        subunit = df["geom1"].astype(int)
+        assert (df.loc[subunit <= 6, "geom3"] == 1.0).all()  # subunits 1..6: top ring
+        assert (df.loc[subunit > 6, "geom3"] == 2.0).all()  # subunits 7..12: bottom ring
+
     def test_assign_subunit_order_ring_partitioning(self):
         """Ring 1 subunits get indices <= n, ring 2 subunits get indices > n."""
         m = _make_dn_motl(n=6, axial_offset=20.0)

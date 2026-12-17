@@ -478,41 +478,141 @@ class TestSplitPlatonicGroups:
 
 
 # ---------------------------------------------------------------------------
-# DihedralGroup orbit tests – staggered 2-fold placement
+# DihedralGroup orbit tests – 2-fold along x, two rings numbered in blocks
+# (ChimeraX/RELION convention since 2026-12-17; previously staggered 2-folds)
 # ---------------------------------------------------------------------------
 
 
 class TestDihedralOrbit:
-    """Verify the staggered DihedralGroup places 2n distinct positions."""
+    """Verify the DihedralGroup places a shifted subunit on two stacked, block-numbered rings."""
 
-    @pytest.mark.parametrize("n, step", [(2, 90.0), (6, 30.0)])
+    @pytest.mark.parametrize("n, step", [(2, 180.0), (6, 60.0)])
     def test_orbit_count_and_spacing(self, n: int, step: float) -> None:
-        """Orbit of an in-plane x-shift covers 2n evenly-spaced positions."""
+        """A subunit at (d, 0, h) gives two rings of n: top ring first, bottom ring directly below."""
         group = DihedralGroup(n)
-        d = 10.0
-        shift = np.array([d, 0.0, 0.0])
+        d, h = 10.0, 4.0
+        shift = np.array([d, 0.0, h])
         centers = np.array([R @ shift for R in group.matrices])
 
-        # Must be 2n distinct positions (no duplicates)
+        # Must be 2n distinct positions (no duplicates): (d, 0, h) lies off every axis
         unique = []
         for c in centers:
             if not any(np.allclose(c, u, atol=1e-9) for u in unique):
                 unique.append(c)
         assert len(unique) == 2 * n, f"D{n}: expected {2*n} distinct centers, got {len(unique)}"
 
-        # All centers lie at radius d in the xy-plane
-        np.testing.assert_allclose(np.linalg.norm(centers, axis=1), d, atol=1e-9)
+        # Elements 0..n-1 form the top ring (+h), elements n..2n-1 the bottom ring (-h)
+        top, bottom = centers[:n], centers[n:]
+        np.testing.assert_allclose(top[:, 2], h, atol=1e-9)
+        np.testing.assert_allclose(bottom[:, 2], -h, atol=1e-9)
 
-        # Azimuthal angles are evenly spaced at 360/(2n) = step degrees
-        angles = np.sort(np.degrees(np.arctan2(centers[:, 1], centers[:, 0])) % 360.0)
-        diffs = np.diff(np.append(angles, angles[0] + 360.0))
-        np.testing.assert_allclose(diffs, step, atol=1e-6)
+        # Top ring: radius d, at k * 360/n = k * step degrees, anticlockwise seen from +z
+        k_angles = np.radians(step * np.arange(n))
+        expected_xy = d * np.column_stack([np.cos(k_angles), np.sin(k_angles)])
+        np.testing.assert_allclose(top[:, :2], expected_xy, atol=1e-9)
+
+        # Bottom ring: element n + k sits directly below element k (same x, y)
+        np.testing.assert_allclose(bottom[:, :2], top[:, :2], atol=1e-9)
 
     @pytest.mark.parametrize("n", [2, 6])
     def test_order_and_so3(self, n: int) -> None:
         group = DihedralGroup(n)
         assert len(group.matrices) == 2 * n
         assert all(_is_so3(R) for R in group.matrices)
+
+
+# ---------------------------------------------------------------------------
+# DihedralGroup canonical frame – ChimeraX/RELION convention (added 2026-12-17)
+# ---------------------------------------------------------------------------
+
+# Half-turn about x, written out by hand (independent of the code under test).
+_F_X = np.diag([1.0, -1.0, -1.0])
+
+
+def _rz(deg: float) -> np.ndarray:
+    """Rotation matrix about z by *deg* degrees, written out by hand."""
+    c, s = np.cos(np.radians(deg)), np.sin(np.radians(deg))
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+
+
+def _dihedral_expected(n: int) -> np.ndarray:
+    """D_n in the documented order: Rz(k * 360/n) for k = 0..n-1, then Rz(k * 360/n) @ F_x."""
+    spins = [_rz(k * 360.0 / n) for k in range(n)]
+    return np.array(spins + [s @ _F_X for s in spins])
+
+
+def _in_plane_two_fold_angles(group: SymmGroup) -> np.ndarray:
+    """Sorted angles (degrees, in [0, 180)) from x of the 2-fold axes lying in the xy-plane."""
+    axes = group.axes(2)
+    flat = axes[np.abs(axes[:, 2]) < 1e-9]  # drop the z-axis (a 2-fold for D2)
+    angles = np.round(np.degrees(np.arctan2(flat[:, 1], flat[:, 0])) % 180.0, 6) % 180.0
+    return np.unique(angles)  # +u and -u give the same angle
+
+
+class TestDihedralCanonicalFrame:
+    """D_n axes and numbering: n-fold along z, a 2-fold along x, two blocks of n elements."""
+
+    @pytest.mark.parametrize("n", [1, 2, 3, 4, 5, 6])
+    def test_two_fold_along_x(self, n: int) -> None:
+        # The half-turn about x belongs to every D_n, so +x is one of its 2-fold axes
+        axes = DihedralGroup(n).axes(2)
+        assert any(np.allclose(u, [1.0, 0.0, 0.0], atol=1e-9) for u in axes)
+
+    def test_d2_two_folds_are_x_y_z(self) -> None:
+        # D2 has three perpendicular 2-folds; in this frame they lie exactly along x, y and z
+        axes = DihedralGroup(2).axes(2)
+        assert len(axes) == 6  # 3 axes, each as +u and -u
+        for e in np.vstack([np.eye(3), -np.eye(3)]):
+            assert any(np.allclose(u, e, atol=1e-9) for u in axes)
+
+    @pytest.mark.parametrize("n", [2, 3, 4, 5, 6])
+    def test_in_plane_two_folds_every_180_over_n_degrees(self, n: int) -> None:
+        # The flat 2-folds sit at 0, 180/n, 2 * 180/n, ... degrees from x. This excludes the
+        # layout used until 2026-12-17, whose 2-folds sat at 90/n, 90/n + 180/n, ...
+        expected = np.arange(n) * 180.0 / n
+        np.testing.assert_allclose(_in_plane_two_fold_angles(DihedralGroup(n)), expected, atol=1e-6)
+
+    @pytest.mark.parametrize("n", [1, 2, 3, 6])
+    def test_element_order(self, n: int) -> None:
+        # Two blocks: the n spins about z, then the same spins after the x half-turn; identity
+        # first. Compared element by element with the matrices written out by hand.
+        np.testing.assert_allclose(DihedralGroup(n).matrices, _dihedral_expected(n), atol=1e-12)
+
+    @pytest.mark.parametrize("n", [2, 3, 6])
+    def test_shift_along_x_lies_on_a_two_fold_axis(self, n: int) -> None:
+        # The x half-turn leaves a point on x in place, so the 2n copies of a subunit shifted
+        # purely along x land on only n positions: element n + k on top of element k
+        group = DihedralGroup(n)
+        p = np.array([10.0, 0.0, 0.0])
+        centers = group.matrices @ p
+        np.testing.assert_allclose(centers[n:], centers[:n], atol=1e-9)
+        assert len(group.orbit(p)) == n
+
+    @pytest.mark.parametrize("n", [2, 3, 6])
+    def test_orbit_sizes(self, n: int) -> None:
+        # A point on the n-fold axis (z) is only flipped up/down: 2 positions.
+        # A point off every axis gets one position per rotation: 2n.
+        group = DihedralGroup(n)
+        assert len(group.orbit([0.0, 0.0, 5.0])) == 2
+        assert len(group.orbit([7.0, 2.0, 3.0])) == 2 * n
+
+    @pytest.mark.parametrize("n", [2, 3])
+    def test_reduce_angle_grid_keeps_one_per_set_of_look_alikes(self, n: int) -> None:
+        # Global mode: of the 2n look-alikes R @ g of each seed (g from the hand-written D_n),
+        # exactly one is kept, so the look-alikes removed are those of the new frame
+        seeds = rot.random(20, random_state=11).as_matrix()
+        grid = np.einsum("aij,gjk->agik", seeds, _dihedral_expected(n)).reshape(-1, 3, 3)
+        keep = reduce_angle_grid(grid, f"D{n}").reshape(len(seeds), 2 * n)
+        np.testing.assert_array_equal(keep.sum(axis=1), 1)
+
+    @pytest.mark.parametrize("n", [2, 3])
+    def test_reduce_angle_grid_local_drops_the_x_flipped_copy(self, n: int) -> None:
+        # Local mode: R and R @ F_x look identical; R (listed first) is kept, R @ F_x dropped
+        seeds = rot.random(20, random_state=12).as_matrix()
+        grid = np.concatenate([seeds, seeds @ _F_X])
+        keep = reduce_angle_grid(grid, f"D{n}", local=True, tolerance_deg=1e-3)
+        assert keep[:20].all()
+        assert not keep[20:].any()
 
 
 # ===========================================================================

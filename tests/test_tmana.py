@@ -758,6 +758,29 @@ class TestExtractPeakOrientationsSymmetry:
         assert np.all((out[:, [0, 2]] >= -180.0) & (out[:, [0, 2]] <= 180.0))
         assert np.all((out[:, 1] >= 0.0) & (out[:, 1] <= 180.0))
 
+    def test_d3_copies_use_the_x_two_fold_frame(self):
+        # Since 2026-12-17 the D3 copies are R @ g with g from the ChimeraX/RELION-frame D3
+        # (3-fold along z, a 2-fold along x). R^-1 @ returned recovers the picked g, which must
+        # be one of the six matrices written out by hand below; with the layout used before
+        # (2-folds at 30, 90, 150 degrees from x) the flipped copies would not match.
+        coords, amap, angles = _peak_inputs()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)  # frame reminder for D/T/O/I
+            stored, returned, _ = _stored_and_returned(coords, amap, angles, "D3")
+        picked = (stored.inv() * returned).as_matrix()
+
+        c, s = np.cos(np.radians(120.0)), np.sin(np.radians(120.0))
+        spins = [np.eye(3), np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]]), np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]])]
+        flip_x = np.diag([1.0, -1.0, -1.0])  # half-turn about x
+        expected = spins + [m @ flip_x for m in spins]
+
+        used = set()
+        for g in picked:
+            matches = [i for i, e in enumerate(expected) if np.allclose(g, e, atol=1e-6)]
+            assert len(matches) == 1, "picked copy is not a D3 rotation of the x-2-fold frame"
+            used.add(matches[0])
+        assert used == set(range(6))  # 200 random picks: all six copies, incl. x-flipped, occur
+
     @pytest.mark.parametrize("n", [2, 3, 4, 6])
     def test_cn_same_copies_as_former_phi_shift(self, n):
         # For a given seed the same copy is picked as by the former code (phi + random k*360/n):

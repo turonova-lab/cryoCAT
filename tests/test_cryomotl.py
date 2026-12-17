@@ -2350,17 +2350,27 @@ class TestMotl:
         np.testing.assert_allclose(result.df["psi"].values, expected_psi, atol=1e-5)
 
     def test_split_in_asymmetric_subunits_d2(self, single_row_motl):
+        # D2 in the ChimeraX/RELION frame (since 2026-12-17): 2-folds along x, y, z.
+        # Group order (Option A): 1 identity, 2 half-turn about z (top ring),
+        # 3 half-turn about x, 4 half-turn about y (bottom ring; 3 pairs with 1, 4 with 2).
+        # Expected values derived by hand, not from the code:
+        #   centre c = (x, y, z) + shift = (15, 17, 32); R = zxz(30, 45, 60) = Rz(60) Rx(45) Rz(30)
+        #   a = R @ (10, 0, 10)  = (7.391989, 5.732233, 10.606602)
+        #   b = R @ (-10, 0, 10) = (4.855460, -12.803301, 3.535534)
+        #   the subunits sit at c + a, c + b, c - b, c - a (rounded to voxels, rest in shift)
+        #   angles R @ g: R Rz(180) = zxz(-150, 45, 60); R Rx(180) = zxz(150, 135, -120);
+        #   R Ry(180) = zxz(-30, 135, -120)
         motl = Motl(single_row_motl)
         result = motl.split_in_asymmetric_subunits("D2", np.array([10, 0, 10]))
-        expected_x = [22, 1, 20, 17]
-        expected_y = [23, 19, 4, 22]
-        expected_z = [43, 31, 36, 19]
-        expected_shift_x = [0.391989, 0.072975, -0.144540, -0.320423]
-        expected_shift_y = [-0.267767, 0.267269, 0.196699, -0.196201]
-        expected_shift_z = [-0.393398, 0.052657, -0.464466, -0.194792]
-        expected_phi = [30, 60, -150, -120]
-        expected_theta = [45, 135, 45, 135]
-        expected_psi = [60, -120, 60, -120]
+        expected_x = [22, 20, 10, 8]
+        expected_y = [23, 4, 30, 11]
+        expected_z = [43, 36, 28, 21]
+        expected_shift_x = [0.391989, -0.144540, 0.144540, -0.391989]
+        expected_shift_y = [-0.267767, 0.196699, -0.196699, 0.267767]
+        expected_shift_z = [-0.393398, -0.464466, 0.464466, 0.393398]
+        expected_phi = [30, -150, 150, -30]
+        expected_theta = [45, 45, 135, 135]
+        expected_psi = [60, 60, -120, -120]
 
         assert len(result.df) == 4
         assert np.array_equal(result.df["subtomo_id"].values, [1, 2, 3, 4])
@@ -2374,6 +2384,29 @@ class TestMotl:
         np.testing.assert_allclose(result.df["phi"].values, expected_phi, atol=1e-5)
         np.testing.assert_allclose(result.df["theta"].values, expected_theta, atol=1e-5)
         np.testing.assert_allclose(result.df["psi"].values, expected_psi, atol=1e-5)
+
+    @pytest.mark.parametrize("n", [3, 6])
+    def test_split_in_asymmetric_subunits_dn_ring_numbering(self, single_row_motl, n):
+        # D_n numbering (since 2026-12-17): seen in the particle's own frame, a subunit at
+        # (r, 0, h) gives subunits 1..n on a ring at +h, every 360/n degrees anticlockwise from
+        # +z, and subunits n+1..2n on a ring at -h, subunit n + k directly below subunit k.
+        r, h = 12.0, 6.0
+        result = Motl(single_row_motl).split_in_asymmetric_subunits(f"D{n}", np.array([r, 0.0, h]))
+        df = result.df.sort_values("geom1")
+        assert df["geom1"].astype(int).tolist() == list(range(1, 2 * n + 1))
+
+        # Subunit positions relative to the particle centre (fixture: position (10, 20, 30) +
+        # shift (5, -3, 2)), turned back into the particle's frame (fixture angles 30, 45, 60)
+        centre = np.array([15.0, 17.0, 32.0])
+        pos = df[["x", "y", "z"]].to_numpy(float) + df[["shift_x", "shift_y", "shift_z"]].to_numpy(float)
+        local = rot.from_euler("zxz", [30.0, 45.0, 60.0], degrees=True).inv().apply(pos - centre)
+        top, bottom = local[:n], local[n:]
+
+        np.testing.assert_allclose(top[:, 2], h, atol=1e-6)  # subunits 1..n: top ring
+        np.testing.assert_allclose(bottom[:, 2], -h, atol=1e-6)  # subunits n+1..2n: bottom ring
+        k_angles = np.radians(np.arange(n) * 360.0 / n)
+        np.testing.assert_allclose(top[:, :2], r * np.column_stack([np.cos(k_angles), np.sin(k_angles)]), atol=1e-6)
+        np.testing.assert_allclose(bottom[:, :2], top[:, :2], atol=1e-6)  # n + k below k
 
     def test_split_in_asymmetric_subunits_c3(self, single_row_motl):
         motl = Motl(single_row_motl)

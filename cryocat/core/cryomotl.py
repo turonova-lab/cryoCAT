@@ -3048,6 +3048,14 @@ class Motl:
         as used by :meth:`cryocat.analysis.assembly.PolyhedralComplex.expand`).
         See the :mod:`cryocat.utils.symmetry` module Notes.
 
+        For ``"Dn"`` with a subunit above the xy-plane (positive z in
+        *xyz_shift*), subunits 1..n form the top ring and n+1..2n the bottom
+        ring, both numbered anticlockwise seen from +z; subunit ``n + k`` is
+        the partner of subunit ``k`` (directly below it when *xyz_shift* has
+        no y component). Until 2026-12-17 the D_n 2-fold axes lay ``90/n``
+        degrees from x and the two rings alternated in the numbering, so
+        positions and subunit indices for ``"Dn"`` differ from that date.
+
         Warnings
         --------
         Preserves the concrete subclass when possible (via

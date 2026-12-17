@@ -42,13 +42,13 @@ note also that :func:`~cryocat.utils.geom.as_symmetry` returns ``n``,
 while :class:`DihedralGroup` has ``2 * n`` rotations.
 
 **Canonical orientations.** The groups are built in fixed orientations,
-identical to ChimeraX's defaults (``sym`` / ``measure symmetry``) except for
-D_n (checked against the ChimeraX source, 2026-10-01)::
+identical to ChimeraX's defaults (``sym`` / ``measure symmetry``; checked
+against the ChimeraX source, 2026-10-01; D_n since 2026-12-17)::
 
     group  canonical axes                                     ChimeraX
     -----  -------------------------------------------------  ---------------------------
     C_n    n-fold along z                                     Cn
-    D_n    n-fold along z; 2-folds at 90/n degrees from x     Dn turned by 90/n about z
+    D_n    n-fold along z; a 2-fold along x                   Dn
     T      2-folds along x, y, z                              T, orientation 222
     O      4-folds along x, y, z                              O
     I      2-folds along x, y, z; 5-folds in the yz-plane     I, orientation 222
@@ -56,6 +56,15 @@ D_n (checked against the ChimeraX source, 2026-10-01)::
 Functions that assume a symmetric map or template is in this orientation
 (e.g. :func:`cryocat.utils.geom.generate_angles`) need the map aligned
 first; see the Notes of that function.
+
+**D_n numbering.** The ``2 * n`` rotations of :class:`DihedralGroup` come in
+two blocks: the n spins about z, then the same spins after a half-turn about
+x. Splitting a particle with a subunit above the xy-plane
+(:meth:`cryocat.core.cryomotl.Motl.split_in_asymmetric_subunits`) therefore
+numbers the top ring 1..n and the bottom ring n+1..2n, with subunit ``n + k``
+the partner of subunit ``k``. Until 2026-12-17 the 2-fold axes lay ``90/n``
+degrees from x and the two rings alternated in the numbering; see the Notes
+of :class:`DihedralGroup`.
 """
 
 from __future__ import annotations
@@ -490,15 +499,25 @@ class DihedralGroup(SymmGroup):
 
     Notes
     -----
-    The 2-fold axes are placed at the half-step offset (``90/n`` degrees
-    from x), giving a staggered (antiprismatic) layout.  An in-plane shift
-    along x therefore lands on 2n distinct, evenly-spaced positions at
-    ``360 / (2n)`` degree steps.  Elements are sorted by their in-plane
-    angle so the output is deterministic and reproduces the classic
-    even/odd-interleaved ordering (0°, half-step, step, …).
+    The n-fold axis lies along z and one 2-fold axis along x, as in ChimeraX
+    and RELION; the other 2-fold axes lie in the xy-plane every ``180/n``
+    degrees from x.
 
-    This differs from ChimeraX, which places a 2-fold axis along x: this
-    group equals ChimeraX's D_n turned by ``90/n`` degrees about z.
+    :attr:`matrices` are numbered in two blocks: elements ``0..n-1`` are the
+    spins ``Rz(k * 360/n)``, elements ``n..2n-1`` are ``Rz(k * 360/n) @ F``,
+    with ``F`` the half-turn about x. A subunit shifted to ``(r, 0, h)``
+    therefore gives a ring of n copies at height ``+h`` (subunits 1..n),
+    numbered anticlockwise seen from +z, and a second ring at ``-h``
+    (subunits n+1..2n), numbered the same way, with subunit ``n + k``
+    directly below subunit ``k``. A shift purely along x lies on a 2-fold
+    axis, so its 2n copies land on only n positions, in pairs.
+
+    Until 2026-12-17 the 2-fold axes were placed ``90/n`` degrees from x
+    (ChimeraX's D_n turned by ``90/n`` about z) and the elements were sorted
+    by the in-plane angle of ``R @ x``, alternating between the two rings.
+    Results for ``"Dn"`` (split subunits and their numbering, angle lists,
+    symmetrized maps) differ from that date; a D_n map aligned to the old
+    convention must be turned by ``90/n`` degrees about z.
     """
 
     symbol = "D"
@@ -507,17 +526,14 @@ class DihedralGroup(SymmGroup):
         if n < 1:
             raise ValueError(f"Dihedral order must be >= 1, got {n}.")
         self.order = 2 * n
-        angle = 2.0 * np.pi / n
-        gen_cn = rot.from_rotvec(angle * np.array([0.0, 0.0, 1.0])).as_matrix()
-        # 2-fold at half-step from x → staggered, orbit of x̂ covers 2n distinct spots
-        alpha = np.deg2rad(90.0 / n)
-        axis = np.array([np.cos(alpha), np.sin(alpha), 0.0])
-        gen_c2 = rot.from_rotvec(np.pi * axis).as_matrix()
-        self._generators = [gen_cn, gen_c2]
-        self._build()
-        # Sort by the in-plane angle of R @ x̂ for deterministic ordering
-        phi_eff = np.degrees(np.arctan2(self.matrices[:, 1, 0], self.matrices[:, 0, 0])) % 360.0
-        self.matrices = self.matrices[np.argsort(phi_eff, kind="stable")]
+        # Spins about z by k * 360/n (k = 0..n-1; identity first) and the 2-fold along x.
+        spins = rot.from_rotvec(np.outer(2.0 * np.pi * np.arange(n) / n, [0.0, 0.0, 1.0])).as_matrix()
+        flip_x = rot.from_rotvec(np.pi * np.array([1.0, 0.0, 0.0])).as_matrix()
+        self._generators = [spins[1 % n], flip_x]
+        self._build()  # validates the group order
+        # Fixed numbering: spins first (top ring), then each spin after the x-flip
+        # (bottom ring), so element n + k pairs with element k.
+        self.matrices = np.concatenate([spins, spins @ flip_x])
 
 
 class TetrahedralGroup(SymmGroup):
@@ -1055,12 +1071,12 @@ def reduce_angle_grid(
 
     Notes
     -----
-    Canonical frames (identical to ChimeraX's default orientations, except
-    D_n): C_n and D_n have the n-fold axis along z; D_n has its 2-fold axes
-    in the xy-plane at ``90/n`` degrees from x (ChimeraX's D_n turned by
-    ``90/n`` degrees about z); T has 2-fold axes along x, y, z (ChimeraX
-    ``T`` ``222``); O has 4-fold axes along x, y, z; I has 2-fold axes along
-    x, y, z with 5-fold axes in the yz-plane (ChimeraX ``I`` ``222``).
+    Canonical frames (identical to ChimeraX's default orientations): C_n and
+    D_n have the n-fold axis along z; D_n has a 2-fold axis along x (until
+    2026-12-17 its 2-folds lay ``90/n`` degrees from x); T has 2-fold axes
+    along x, y, z (ChimeraX ``T`` ``222``); O has 4-fold axes along x, y, z;
+    I has 2-fold axes along x, y, z with 5-fold axes in the yz-plane
+    (ChimeraX ``I`` ``222``).
     """
     g_mats = _make_group(symmetry).matrices  # identity first
     mats = geom.as_rotation(rotations).as_matrix().reshape(-1, 3, 3)

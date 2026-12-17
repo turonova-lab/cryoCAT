@@ -102,6 +102,20 @@ Parameters `wedge_path` and `angle_list_path` removed from batch functions
 The `add_object_id` and `add_subunit_id` arguments to `write_out` are
 removed.  Use the new `extra_columns` keyword instead.
 
+#### `symmetry` — D_n canonical orientation matches ChimeraX/RELION (2026-12-17)
+
+`DihedralGroup(n)` now has its n-fold axis along z and a 2-fold axis along
+x, as in ChimeraX and RELION (previously the 2-folds lay `90/n` degrees from
+x).  Its rotations are numbered in two blocks: the n spins about z, then the
+same spins after a half-turn about x.  `Motl.split_in_asymmetric_subunits("Dn",
+...)` therefore numbers the top ring 1..n and the bottom ring n+1..2n
+(previously the two rings alternated).  Results for `"Dn"` change in
+`get_symmetry_rotations`, `get_symmetry_angles`, `closest_symmetric_copy`,
+`reduce_angle_grid`, `geom.generate_angles`, `symmetrize_volume` and
+`split_in_asymmetric_subunits`.  Migration: turn a D_n map aligned to the
+old convention by `90/n` degrees about z; regenerate D_n angle lists and
+split particle lists.
+
 ---
 
 ### Added
