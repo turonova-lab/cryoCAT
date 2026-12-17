@@ -12,9 +12,10 @@
    Motl advanced <motl_advanced>
    Maps basics <maps_basics>
    Masks basics <masks_basics>
-   Symmetries basics <symmetries_basics>
    Wedge list basics <wedgelist_basics>
+   Symmetries basics <symmetries_basics>   
    Inputs preparation and output evaluation for template matching <inputs_output_tm>
+   Notes aligning a symmetric template according to canonical axes for symmetry-reduced angular sampling <guidelines_align_symmetric_template> 
    Command Line Interface <cli_notes>
    Starting the GUI <gui_start>
    
@@ -30,9 +31,10 @@ The topics follow the order in which data usually moves through an analysis:
 * :doc:`geometric_conventions` describes the coordinate systems, rotation conventions and Euler angles used throughout cryoCAT. It is worth reading first, since every other module relies on it.
 * :doc:`motl_basics` and :doc:`motl_advanced` introduce the motive list (motl), the particle table at the center of cryoCAT: how it is read and written in the supported formats, what its columns mean, and how particles are selected, cleaned and transformed.
 * :doc:`maps_basics` and :doc:`masks_basics` cover reading, writing and processing volumes, and creating masks for subtomogram averaging and analysis.
-* :doc:`symmetries_basics` explains how symmetry is handled, including splitting particles into their asymmetric subunits.
 * :doc:`wedgelist_basics` describes the wedge lists that record the missing-wedge geometry of each tomogram.
+* :doc:`symmetries_basics` explains how symmetry is handled, including splitting particles into their asymmetric subunits.
 * :doc:`inputs_output_tm` covers preparing the inputs for template matching and evaluating its outputs.
+* :doc:`guidelines_align_symmetric_template` describes how to check whether a template map with symmetry is oriented according to the canonical axes as defined in cryoCAT for correct symmetry-reduced angular sampling during template matching.
 * :doc:`cli_notes` covers CLI commands and how to construct them.
 * :doc:`gui_start` explains how to start the graphical user interface, its options, and how to run it on a remote machine.
 
