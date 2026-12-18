@@ -333,16 +333,32 @@ to reflect new APIs.
   `vertex_subunit_vectors` treated marker coordinates (Å, as saved by ChimeraX)
   as if the reference map's origin were 0. For a map with a non-zero origin the
   fitted solid was centred at the wrong point, too large and wrongly oriented,
-  and features written to `.cmm` missed the map. New keyword `use_map_origin`
-  (default `True`) on `fit_geometry` and `recover_features`: the origin
-  ChimeraX assigns to the map is subtracted from the markers and added back to
-  Å coordinates written to `.cmm` or returned (`coords`, `features_coords`);
-  voxel vectors are unaffected. **Behaviour change** for maps with a non-zero
-  origin (results become correct); `use_map_origin=False` reproduces earlier
-  results. Maps with zero origin give bit-for-bit identical results. New
-  `cryomap.get_chimerax_origin()` returns that origin following ChimeraX's MRC
-  reader (header origin if set and valid, otherwise start indices × voxel
-  size); `cryomap.get_metadata()` is unchanged (header origin field only).
+  and features written to `.cmm` missed the map. The origin ChimeraX assigns
+  to the map is now always subtracted from the markers and added back to Å
+  coordinates written to `.cmm` or returned (`coords`, `features_coords`);
+  voxel vectors are unaffected. Results change (and become correct) for maps
+  with a non-zero origin; maps with zero origin give bit-for-bit identical
+  results. New `cryomap.get_chimerax_origin()` returns that origin following
+  ChimeraX's MRC reader (header origin if set and valid, otherwise start
+  indices × voxel size); `cryomap.get_metadata()` is unchanged (header origin
+  field only).
+- **`geom.Polyhedron.from_vectors` silently required adjacent vertices
+  (2026-12-18)** — the second vertex was always taken as a neighbour of the
+  first, so any other vertex gave a wrongly spun solid without warning
+  (affecting `PolyhedralComplex.fit_geometry` and `recover_features`, whose
+  docstrings promised any two non-collinear markers). The angle between the
+  two vectors now identifies the kind of vertex pair, so any two vertices work
+  except the same or the opposite one: e.g. icosahedron 63.4° and 116.6°, cube
+  70.5° and 109.5°, dodecahedron 41.8° and 138.2°. The dodecahedron pairs at
+  70.5° and 109.5° fit two orientations and raise `ValueError`, as do vectors
+  closer to 0° or 180° than to any vertex-pair angle and zero-length vectors.
+  A `UserWarning` flags an angle more than `angle_tolerance` (new keyword-only
+  argument, default 10°) from the nearest vertex-pair angle. Adjacent vertices
+  give bit-for-bit identical results as long as their angle is closer to the
+  neighbour angle than to any other (e.g. icosahedron 31.7°–90°; dodecahedron
+  only 20.9°–56.2°). Markers read in the wrong frame (box centre or map origin
+  not subtracted) usually give an impossible angle and are now reported instead
+  of producing a wrong solid.
 
 ---
 

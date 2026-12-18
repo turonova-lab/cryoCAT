@@ -427,7 +427,7 @@ class SymmGroup:
         ``solid.rotation``, and checked: every rotation must leave the solid's
         vertices unchanged. The result does not depend on which of the
         equivalent rotations ``solid.rotation`` happens to be (e.g. which
-        neighbouring vertex was used in :meth:`geom.Polyhedron.from_vectors`).
+        pair of vertices was used in :meth:`geom.Polyhedron.from_vectors`).
 
         Parameters
         ----------

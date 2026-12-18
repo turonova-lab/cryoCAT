@@ -855,39 +855,108 @@ class Polyhedron:
             )
 
     @classmethod
-    def from_vectors(cls, v1: "ArrayLike", v2: "ArrayLike") -> "Polyhedron":
-        """Build an oriented solid from two non-collinear vertex vectors.
+    def from_vectors(cls, v1: "ArrayLike", v2: "ArrayLike", *, angle_tolerance: float = 10.0) -> "Polyhedron":
+        """Build an oriented solid from two vertex vectors (any two vertices, not the same or opposite).
 
-        The first vertex of the canonical solid and its nearest neighbour
-        define a reference frame; *v1* and *v2* define the target frame.
-        The rotation mapping canonical → target is computed via
-        :func:`orthonormal_frame` and applied as the ``R`` parameter.
+        *v1* fixes the direction of one vertex exactly; *v2* fixes the spin of
+        the solid about that direction. The angle between *v1* and *v2* tells
+        which kind of vertex pair was given (e.g. neighbours or second
+        neighbours). A canonical vertex pair at the same angle defines the
+        reference frame; the rotation mapping canonical → target is computed
+        via :func:`orthonormal_frame` and applied as the ``R`` parameter.
 
         Parameters
         ----------
         v1 : array-like, shape (3,)
-            Target position of the first canonical vertex.
+            Position of a vertex, relative to the solid's centre.
         v2 : array-like, shape (3,)
-            Target position of a vertex adjacent to the first vertex.
+            Position of a second vertex, relative to the solid's centre: any
+            vertex except *v1* itself and the one opposite to it. Adjacent
+            vertices are recommended (easiest to identify, most robust).
+        angle_tolerance : float, default=10.0
+            Largest expected difference (degrees) between the angle of *v1*
+            and *v2* and the nearest angle between two vertices of the solid.
+            A larger difference only emits a warning.
 
         Returns
         -------
         Polyhedron
             New instance of ``cls`` with appropriate *radius* and *R*.
+
+        Raises
+        ------
+        ValueError
+            If a vector has zero length; if the angle between the vectors is
+            closer to 0° or 180° than to any angle between two vertices (same
+            or opposite vertices, so the spin about *v1* is undefined); or if
+            the vertex pair is ambiguous (see Notes).
+
+        Warns
+        -----
+        UserWarning
+            If the angle between the vectors differs by more than
+            *angle_tolerance* from the nearest angle between two vertices.
+
+        Notes
+        -----
+        Angles between two vertices, seen from the centre: tetrahedron 109.5°;
+        octahedron 90°; cube 70.5°, 109.5°; icosahedron 63.4°, 116.6°;
+        dodecahedron 41.8°, 70.5°, 109.5°, 138.2°. For the dodecahedron, the
+        six vertices at 70.5° (and the six at 109.5°) from a vertex form two
+        mirror-image sets of three that no symmetry rotation exchanges, so two
+        vertices at these angles fit two different orientations and are
+        rejected.
+
+        Until 2026-12-18 *v2* had to be adjacent to *v1*; other vertices gave
+        a wrongly spun solid without warning. For adjacent vertices the result
+        is unchanged.
         """
         v1 = np.asarray(v1, dtype=float)
         v2 = np.asarray(v2, dtype=float)
-        radius = 0.5 * (np.linalg.norm(v1) + np.linalg.norm(v2))
-        F_box = orthonormal_frame(v1, v2)
+        n1, n2 = np.linalg.norm(v1), np.linalg.norm(v2)
+        if n1 == 0 or n2 == 0:
+            raise ValueError("A vertex vector has zero length (e.g. a marker at the solid's centre): it gives no direction.")
+        radius = 0.5 * (n1 + n2)
         tmp = cls()
-        v1_can = tmp.vertices[0]
-        for e in tmp._edge_idx:
-            if e[0] == 0 or e[1] == 0:
-                v2_can = tmp.vertices[e[0] if e[1] == 0 else e[1]]
-                break
-        F_can = orthonormal_frame(v1_can, v2_can)
-        R = F_box @ F_can.T
-        return cls(radius=radius, R=R)
+        can = tmp.vertices
+
+        # Angles from canonical vertex 0 to the other vertices ("rings"), with 0° (same vertex) and
+        # 180° (opposite vertex) as invalid end points: there the spin about v1 is undefined.
+        measured = np.degrees(np.arccos(np.clip((v1 / n1) @ (v2 / n2), -1.0, 1.0)))
+        partner_angles = np.degrees(np.arccos(np.clip(can[1:] @ can[0], -1.0, 1.0)))
+        rings = np.unique(np.round(partner_angles, 6))
+        rings = np.concatenate([[0.0], rings[rings < 179.999], [180.0]])
+        i = int(np.argmin(np.abs(rings - measured)))
+        if i in (0, len(rings) - 1):
+            raise ValueError(
+                f"The two vertex vectors are {measured:.1f}° apart: they point at the same or at opposite "
+                f"vertices of the {cls.__name__}, so the spin about the first one cannot be determined."
+            )
+        if abs(measured - rings[i]) > angle_tolerance:
+            warnings.warn(
+                f"The two vertex vectors are {measured:.1f}° apart, but the nearest angle between two vertices "
+                f"of a {cls.__name__} is {rings[i]:.1f}°. Check the marker placement and the centre.",
+                UserWarning,
+                stacklevel=2,
+            )
+        F_box = orthonormal_frame(v1, v2)
+
+        # Canonical partners of vertex 0 in that ring; the first edge neighbour comes first, so that
+        # adjacent vertices reproduce the rotation of earlier versions exactly.
+        partners = 1 + np.flatnonzero(np.abs(partner_angles - rings[i]) < 1e-4)
+        first_neighbour = next(e[1] if e[0] == 0 else e[0] for e in tmp._edge_idx if 0 in e)
+        partners = sorted(partners, key=lambda j: j != first_neighbour)
+        frames = [orthonormal_frame(can[0], can[j]) for j in partners]
+
+        # Unambiguous only if a symmetry rotation about vertex 0 carries the first partner onto each other one.
+        for F in frames[1:]:
+            moved = can @ (F @ frames[0].T).T
+            if np.max(np.min(np.linalg.norm(moved[:, None] - can[None], axis=2), axis=1)) > 1e-6:
+                raise ValueError(
+                    f"Two vertices {rings[i]:.1f}° apart do not define a unique orientation of a "
+                    f"{cls.__name__} (two orientations fit). Use adjacent vertices."
+                )
+        return cls(radius=radius, R=F_box @ frames[0].T)
 
     def _canonical_vertices(self) -> np.ndarray:
         """Return the (V, 3) unit-sphere vertices of the canonical solid."""
@@ -2635,8 +2704,9 @@ def generate_angles(
     Whether a template already is in a standard orientation can be checked
     with ChimeraX ``measure symmetry`` (it tests only standard orientations,
     centred in the box). Otherwise, a template can be aligned by placing two
-    markers on neighbouring vertices of its symmetric arrangement (e.g. two
-    adjacent 5-fold positions for I), building the matching solid with
+    markers on two vertices of its symmetric arrangement (adjacent ones
+    recommended, e.g. two adjacent 5-fold positions for I; not the same or
+    opposite vertices), building the matching solid with
     :meth:`Polyhedron.from_vectors` (marker positions in voxels relative to
     the box centre), taking ``S = SymmGroup.from_polyhedron(solid).rotation``
     and calling ``cryomap.rotate(template, rotation=S)``. Note that
