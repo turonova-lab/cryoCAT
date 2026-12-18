@@ -16243,19 +16243,31 @@ class ParametricAssembly(ContactGraph):
 # =============================================================================
 
 
-def _marker_vectors(markers: PathOrStr, pixel_size: float, center: np.ndarray, n_markers: int) -> np.ndarray:
+def _marker_vectors(
+    markers: PathOrStr,
+    pixel_size: float,
+    center: np.ndarray,
+    n_markers: int,
+    origin: np.ndarray | None = None,
+) -> np.ndarray:
     """Load the first markers of a marker file as voxel vectors from *center*.
 
     Parameters
     ----------
     markers : PathOrStr
-        Marker file (e.g. ChimeraX ``.cmm``) with coordinates in Å, box frame.
+        Marker file (e.g. ChimeraX ``.cmm``) with coordinates in Å, as saved by
+        ChimeraX.
     pixel_size : float
         Pixel size of the map the markers were placed on (Å per voxel).
     center : np.ndarray
         ``(3,)`` centre of the solid in voxels.
     n_markers : int
         Number of markers to read, from the first one.
+    origin : np.ndarray, optional
+        ``(3,)`` origin (Å) of the map the markers were placed on (see
+        :func:`_map_origin`), subtracted from the marker coordinates before
+        converting them to voxels. Default is None: the coordinates are taken
+        as measured from voxel ``(0, 0, 0)``.
 
     Returns
     -------
@@ -16270,7 +16282,35 @@ def _marker_vectors(markers: PathOrStr, pixel_size: float, center: np.ndarray, n
     marks = ioutils.marker_coords_load(markers)
     if len(marks) < n_markers:
         raise ValueError(f"Expected at least {n_markers} marker(s) in {markers!r}, found {len(marks)}.")
-    return marks.iloc[:n_markers].to_numpy() / pixel_size - center
+    coords = marks.iloc[:n_markers].to_numpy()
+    if origin is not None:
+        coords = coords - origin
+    return coords / pixel_size - center
+
+
+def _map_origin(input_map: PathOrStr, use_map_origin: bool) -> np.ndarray | None:
+    """Return the map origin to apply to ChimeraX marker coordinates, or None.
+
+    Parameters
+    ----------
+    input_map : PathOrStr
+        Map the markers were placed on.
+    use_map_origin : bool
+        If False, no origin is applied.
+
+    Returns
+    -------
+    np.ndarray or None
+        ``(3,)`` origin in Å as ChimeraX assigns it (see
+        :func:`cryocat.core.cryomap.get_chimerax_origin`), or None if
+        *use_map_origin* is False or the origin is zero. Returning None for a
+        zero origin keeps the results of maps with zero origin bit-for-bit
+        identical to those of earlier versions.
+    """
+    if not use_map_origin:
+        return None
+    origin = np.asarray(cryomap.get_chimerax_origin(input_map), dtype=float)
+    return origin if np.any(origin) else None
 
 
 class PolyhedralComplex(SymmetricComplex):
@@ -16316,6 +16356,7 @@ class PolyhedralComplex(SymmetricComplex):
         self.solid = None
         self.center = None
         self._pixel_size: float | None = None
+        self._origin: np.ndarray | None = None
         self._setup(
             motl,
             self._symmetry,
@@ -16334,6 +16375,7 @@ class PolyhedralComplex(SymmetricComplex):
         markers: PathOrStr,
         reference_map: PathOrStr,
         center: TripletLike | None = None,
+        use_map_origin: bool = True,
     ) -> None:
         """Fit self.solid and self.center from two non-collinear markers.
 
@@ -16342,17 +16384,38 @@ class PolyhedralComplex(SymmetricComplex):
         ``self.solid = self._solid.from_vectors(v1 - c, v2 - c)``.
         Pixel size is read from the map and used to convert marker coordinates
         (Å) to voxels before building the solid.
+
+        Parameters
+        ----------
+        markers : PathOrStr
+            Marker file (e.g. ChimeraX ``.cmm``) whose first two markers lie on
+            two vertices of the solid, in Å as saved by ChimeraX.
+        reference_map : PathOrStr
+            Map the markers were placed on (supplies pixel size, box size and
+            origin).
+        center : TripletLike, optional
+            Centre of the solid in map voxels. Defaults to the box centre.
+        use_map_origin : bool, default=True
+            If True, the origin ChimeraX assigns to *reference_map* (see
+            :func:`cryocat.core.cryomap.get_chimerax_origin`) is subtracted
+            from the marker coordinates, and added back to coordinates written
+            to ``.cmm`` files by :meth:`write_features_cmm` and
+            :meth:`vertex_subunit_vectors`. Needed for maps with a non-zero
+            origin; for a zero origin the setting makes no difference. False
+            reproduces the behaviour before 2026-12-18 (origin ignored).
         """
         input_map_metadata = cryomap.get_metadata(reference_map)
         map_size = geom.as_triplet(input_map_metadata[0], dtype=int)
         pixel_size = input_map_metadata[1]
         center_vox = geom.as_triplet(center, reference_size=map_size)
+        origin = _map_origin(reference_map, use_map_origin)
 
-        v1, v2 = _marker_vectors(markers, pixel_size, center_vox, 2)
+        v1, v2 = _marker_vectors(markers, pixel_size, center_vox, 2, origin=origin)
 
         self.solid = self._solid.from_vectors(v1, v2)
         self.center = center_vox
         self._pixel_size = float(pixel_size)
+        self._origin = origin
 
     # ------------------------------------------------------------------
     # Core interface
@@ -16441,8 +16504,9 @@ class PolyhedralComplex(SymmetricComplex):
             raise ValueError("No geometry fitted. Call fit_geometry(markers, reference_map) first.")
 
     def _to_map_coords(self, vecs: np.ndarray) -> np.ndarray:
-        """Convert voxel vectors from the fitted centre to map coordinates in Å."""
-        return (vecs + self.center) * self._pixel_size
+        """Convert voxel vectors from the fitted centre to map coordinates in Å (map origin included, if used)."""
+        coords = (vecs + self.center) * self._pixel_size
+        return coords if self._origin is None else coords + self._origin
 
     def angular_dissimilarity(self, rotations_1: RotationLike, rotations_2: RotationLike) -> np.ndarray:
         """Symmetry-aware dissimilarity of paired particle orientations.
@@ -16664,6 +16728,7 @@ class PolyhedralComplex(SymmetricComplex):
         input_map: PathOrStr,
         *,
         center: TripletLike | None = None,
+        use_map_origin: bool = True,
         mode: Literal["vertices", "edges", "faces"] = "vertices",
         project_to_sphere: bool = False,
         output_cmm_file: PathOrStr | None = None,
@@ -16682,6 +16747,14 @@ class PolyhedralComplex(SymmetricComplex):
             dimensions).
         center : TripletLike, optional
             Centre of the solid in map voxels.  Defaults to the box centre.
+        use_map_origin : bool, default=True
+            If True, the origin ChimeraX assigns to *input_map* (see
+            :func:`cryocat.core.cryomap.get_chimerax_origin`) is subtracted
+            from the marker coordinates and added to *features_coords*, so
+            that the recovered features sit on the map in ChimeraX. Needed for
+            maps with a non-zero origin; for a zero origin the setting makes no
+            difference. False reproduces the behaviour before 2026-12-18
+            (origin ignored).
         mode : {"vertices", "edges", "faces"}, default="vertices"
             Feature type to recover.
         project_to_sphere : bool, default=False
@@ -16692,9 +16765,11 @@ class PolyhedralComplex(SymmetricComplex):
         Returns
         -------
         feature_vec : np.ndarray of shape (N, 3)
-            Vectors from the solid centre to each feature.
+            Vectors from the solid centre to each feature (voxels; not affected
+            by *use_map_origin*).
         features_coords : np.ndarray of shape (N, 3)
-            Feature positions in the map box (in Å).
+            Feature positions in Å, as ChimeraX shows them on *input_map*
+            (map origin included if *use_map_origin* applies).
 
         Raises
         ------
@@ -16715,8 +16790,9 @@ class PolyhedralComplex(SymmetricComplex):
         input_map_metadata = cryomap.get_metadata(input_map)
         map_size = geom.as_triplet(input_map_metadata[0], dtype=int)
         center = geom.as_triplet(center, reference_size=map_size)
+        origin = _map_origin(input_map, use_map_origin)
 
-        v1, v2 = _marker_vectors(input_cmm_file, input_map_metadata[1], center, 2)
+        v1, v2 = _marker_vectors(input_cmm_file, input_map_metadata[1], center, 2, origin=origin)
 
         solid = cls._solid.from_vectors(v1, v2)
         feature_vec = getattr(solid, mode)
@@ -16726,6 +16802,8 @@ class PolyhedralComplex(SymmetricComplex):
             feature_vec = (feature_vec / norms[:, None]) * solid.radius
 
         features_coords = np.add(feature_vec, center) * input_map_metadata[1]
+        if origin is not None:
+            features_coords = features_coords + origin
 
         if output_cmm_file is not None:
             ioutils.write_coords_to_cmm_file(features_coords, output_cmm_file)
@@ -16760,7 +16838,8 @@ class PolyhedralComplex(SymmetricComplex):
         ----------
         subunit_markers : PathOrStr
             Marker file (e.g. ChimeraX ``.cmm``, Å) placed on the reference map
-            used in :meth:`fit_geometry`; only the first marker is used.
+            used in :meth:`fit_geometry`; only the first marker is used. The map
+            origin is handled as set by ``use_map_origin`` in :meth:`fit_geometry`.
         symmetry : Symmetry, optional
             Cyclic symmetry of the ring around each vertex, e.g. ``"C5"`` or
             ``5``. Defaults to the fold of the vertex axis (T: 3, O: 4, I: 5).
@@ -16777,7 +16856,8 @@ class PolyhedralComplex(SymmetricComplex):
             ``i * n`` to ``i * n + n - 1`` belong to vertex ``i``); ready for
             ``expand(shift_vecs=vecs)``.
         coords : np.ndarray of shape (V * n, 3)
-            The same positions as map coordinates in Å.
+            The same positions as map coordinates in Å, as ChimeraX shows them
+            (map origin included if :meth:`fit_geometry` used it).
 
         Raises
         ------
@@ -16815,7 +16895,7 @@ class PolyhedralComplex(SymmetricComplex):
         >>> sub_motl = ico.expand(shift_vecs=vecs)
         """
         self._require_fitted()
-        shift = _marker_vectors(subunit_markers, self._pixel_size, self.center, 1)[0]
+        shift = _marker_vectors(subunit_markers, self._pixel_size, self.center, 1, origin=self._origin)[0]
         vertices = self.solid.vertices
 
         if reference is None:

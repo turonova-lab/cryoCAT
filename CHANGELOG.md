@@ -328,6 +328,21 @@ to reflect new APIs.
   `RaycastingScene`, which broke `inplace=False` methods such as
   `refine_normals` and `crop`. `Mesh.__getstate__` now leaves the cached scene
   out; copies rebuild it on first use.
+- **`PolyhedralComplex` ignored the map origin of ChimeraX markers (2026-12-18)**
+  — `fit_geometry`, `recover_features`, `write_features_cmm` and
+  `vertex_subunit_vectors` treated marker coordinates (Å, as saved by ChimeraX)
+  as if the reference map's origin were 0. For a map with a non-zero origin the
+  fitted solid was centred at the wrong point, too large and wrongly oriented,
+  and features written to `.cmm` missed the map. New keyword `use_map_origin`
+  (default `True`) on `fit_geometry` and `recover_features`: the origin
+  ChimeraX assigns to the map is subtracted from the markers and added back to
+  Å coordinates written to `.cmm` or returned (`coords`, `features_coords`);
+  voxel vectors are unaffected. **Behaviour change** for maps with a non-zero
+  origin (results become correct); `use_map_origin=False` reproduces earlier
+  results. Maps with zero origin give bit-for-bit identical results. New
+  `cryomap.get_chimerax_origin()` returns that origin following ChimeraX's MRC
+  reader (header origin if set and valid, otherwise start indices × voxel
+  size); `cryomap.get_metadata()` is unchanged (header origin field only).
 
 ---
 

@@ -1617,6 +1617,195 @@ class TestPolyhedralComplex:
         assert ready, reason
 
 
+class TestPolyhedralComplexMapOrigin:
+    """Marker conversion for reference maps with a non-zero origin (``use_map_origin``, 2026-12-18).
+
+    ChimeraX saves marker positions in Å including the map origin: voxel
+    ``(i, j, k)`` sits at ``origin + voxel_size * (i, j, k)``. Each test builds a
+    synthetic icosahedron (radius 20 voxels, turned by a fixed rotation) centred
+    in a 65^3 box with 2 Å voxels, and writes two markers on two adjacent
+    vertices exactly where ChimeraX would report them.
+    """
+
+    BOX = 65
+    PIXEL = 2.0
+    ORIGIN = np.array([-120.0, 80.0, 40.0])  # Å
+
+    # ------------------------------------------------------------------ helpers
+
+    @staticmethod
+    def _same_point_set(a, b, atol=1e-6):
+        """True if every row of *a* has a match in *b* and vice versa."""
+        d = np.linalg.norm(a[:, None, :] - b[None, :, :], axis=2)
+        return a.shape == b.shape and np.all(d.min(axis=1) < atol) and np.all(d.min(axis=0) < atol)
+
+    def _centre(self):
+        """Box centre in voxels, as fit_geometry/recover_features compute it."""
+        return np.array(geom.as_triplet(None, reference_size=(self.BOX,) * 3), dtype=float)
+
+    def _scene(self, tmp_path, solid, origin, name="scene"):
+        """Write a reference map with *origin* in its header and a marker file on two adjacent vertices.
+
+        Returns (map path, marker path, true vertex positions in Å as ChimeraX shows them).
+        """
+        from cryocat.utils import ioutils
+
+        folder = tmp_path / name
+        folder.mkdir()
+        map_path = folder / "reference.mrc"
+        _write_mock_mrc(map_path, dimensions=(self.BOX,) * 3, voxel_size_x=self.PIXEL)
+        with mrcfile.open(map_path, mode="r+") as mrc:
+            mrc.header.origin = tuple(origin)
+        true_A = np.asarray(origin, dtype=float) + (solid.vertices + self._centre()) * self.PIXEL
+        neighbour = next(e[1] if e[0] == 0 else e[0] for e in solid._edge_idx if 0 in e)
+        marker_path = folder / "markers.cmm"
+        ioutils.write_coords_to_cmm_file(true_A[[0, neighbour]], str(marker_path))
+        return str(map_path), str(marker_path), true_A
+
+    def _solid_ignoring_origin(self, marker_path):
+        """Solid built from the markers with the formula used before 2026-12-18 (origin treated as 0)."""
+        from cryocat.utils import ioutils
+
+        marks = ioutils.marker_coords_load(marker_path).to_numpy()[:2]
+        v = marks / self.PIXEL - self._centre()
+        return geom.Icosahedron.from_vectors(v[0], v[1])
+
+    @pytest.fixture
+    def true_solid(self):
+        return geom.Icosahedron(radius=20.0, R=Rotation.from_euler("zxz", [25.0, 40.0, 65.0], degrees=True))
+
+    @pytest.fixture
+    def ico(self):
+        return assembly.IcosahedralComplex(_make_poly_motl())
+
+    # ------------------------------------------------------------------ recover_features
+
+    def test_recover_features_places_features_on_map_with_origin(self, tmp_path, true_solid):
+        # Default (use_map_origin=True): the recovered vertices, both returned
+        # and written to .cmm, coincide with the map's vertices in ChimeraX.
+        from cryocat.utils import ioutils
+
+        map_path, marker_path, true_A = self._scene(tmp_path, true_solid, self.ORIGIN)
+        out = str(tmp_path / "features.cmm")
+        _, coords = assembly.IcosahedralComplex.recover_features(marker_path, map_path, output_cmm_file=out)
+        assert self._same_point_set(coords, true_A)
+        assert self._same_point_set(ioutils.marker_coords_load(out).to_numpy(), true_A)
+
+    def test_recover_features_without_origin_reproduces_earlier_behaviour(self, tmp_path, true_solid):
+        # use_map_origin=False gives exactly the earlier result, which for a
+        # non-zero origin misses the map's vertices (the bug being fixed).
+        map_path, marker_path, true_A = self._scene(tmp_path, true_solid, self.ORIGIN)
+        _, coords = assembly.IcosahedralComplex.recover_features(marker_path, map_path, use_map_origin=False)
+        earlier = (self._solid_ignoring_origin(marker_path).vertices + self._centre()) * self.PIXEL
+        assert np.allclose(coords, earlier, rtol=0, atol=1e-9)
+        assert not self._same_point_set(coords, true_A, atol=1.0)
+
+    def test_recover_features_zero_origin_identical_with_and_without_switch(self, tmp_path, true_solid):
+        # For a map with zero origin the switch changes nothing at all: same
+        # arrays bit for bit, and byte-identical .cmm files.
+        import filecmp
+
+        map_path, marker_path, _ = self._scene(tmp_path, true_solid, (0.0, 0.0, 0.0))
+        out_on, out_off = str(tmp_path / "on.cmm"), str(tmp_path / "off.cmm")
+        vecs_on, coords_on = assembly.IcosahedralComplex.recover_features(
+            marker_path, map_path, output_cmm_file=out_on
+        )
+        vecs_off, coords_off = assembly.IcosahedralComplex.recover_features(
+            marker_path, map_path, use_map_origin=False, output_cmm_file=out_off
+        )
+        assert np.array_equal(vecs_on, vecs_off)
+        assert np.array_equal(coords_on, coords_off)
+        assert filecmp.cmp(out_on, out_off, shallow=False)
+
+    def test_recover_features_vectors_do_not_depend_on_origin(self, tmp_path, true_solid):
+        # The voxel vectors from the solid centre describe the solid itself, so
+        # they are the same whether or not the map has an origin.
+        map_o, markers_o, _ = self._scene(tmp_path, true_solid, self.ORIGIN, name="with_origin")
+        map_z, markers_z, _ = self._scene(tmp_path, true_solid, (0.0, 0.0, 0.0), name="zero_origin")
+        vecs_o, _ = assembly.IcosahedralComplex.recover_features(markers_o, map_o)
+        vecs_z, _ = assembly.IcosahedralComplex.recover_features(markers_z, map_z)
+        assert np.allclose(vecs_o, vecs_z, rtol=0, atol=1e-9)
+
+    # ------------------------------------------------------------------ fit_geometry
+
+    def test_fit_geometry_with_origin_recovers_solid_and_writes_on_map(self, tmp_path, true_solid, ico):
+        # The fitted solid matches the true one (voxels from the centre), the
+        # origin is stored, and write_features_cmm puts the vertices back on
+        # the map in ChimeraX coordinates.
+        from cryocat.utils import ioutils
+
+        map_path, marker_path, true_A = self._scene(tmp_path, true_solid, self.ORIGIN)
+        ico.fit_geometry(marker_path, map_path)
+        assert self._same_point_set(ico.solid.vertices, true_solid.vertices)
+        assert np.allclose(ico._origin, self.ORIGIN)
+        out = str(tmp_path / "features.cmm")
+        ico.write_features_cmm(out)
+        assert self._same_point_set(ioutils.marker_coords_load(out).to_numpy(), true_A)
+
+    def test_fit_geometry_without_origin_matches_earlier_behaviour(self, tmp_path, true_solid, ico):
+        # use_map_origin=False stores no origin and fits the same solid as
+        # before 2026-12-18.
+        map_path, marker_path, _ = self._scene(tmp_path, true_solid, self.ORIGIN)
+        ico.fit_geometry(marker_path, map_path, use_map_origin=False)
+        assert ico._origin is None
+        assert np.allclose(ico.solid.vertices, self._solid_ignoring_origin(marker_path).vertices, rtol=0, atol=1e-9)
+
+    def test_refit_without_origin_clears_stored_origin(self, tmp_path, true_solid, ico):
+        # Fitting again with the switch off must not keep the origin of an
+        # earlier fit, otherwise written features would be shifted.
+        map_path, marker_path, _ = self._scene(tmp_path, true_solid, self.ORIGIN)
+        ico.fit_geometry(marker_path, map_path)
+        assert ico._origin is not None
+        ico.fit_geometry(marker_path, map_path, use_map_origin=False)
+        assert ico._origin is None
+
+    def test_fit_geometry_zero_origin_stores_no_origin(self, tmp_path, true_solid, ico):
+        # A zero origin is treated as no origin, so maps without an origin run
+        # exactly the code of earlier versions.
+        map_path, marker_path, _ = self._scene(tmp_path, true_solid, (0.0, 0.0, 0.0))
+        ico.fit_geometry(marker_path, map_path)
+        assert ico._origin is None
+
+    # ------------------------------------------------------------------ vertex_subunit_vectors
+
+    def test_vertex_subunit_vectors_with_origin(self, tmp_path, true_solid, ico):
+        # A subunit marker saved by ChimeraX on a map with an origin is
+        # converted with the origin stored by fit_geometry: the ring copies are
+        # the symmetry orbit of the marked subunit, and the marker itself is
+        # among the returned Å positions.
+        from cryocat.utils import ioutils
+
+        map_path, marker_path, _ = self._scene(tmp_path, true_solid, self.ORIGIN)
+        ico.fit_geometry(marker_path, map_path)
+        v = ico.solid.vertices[3]
+        side = np.cross(v, [0.0, 0.0, 1.0])
+        shift = 0.85 * v + side / np.linalg.norm(side) * 0.15 * np.linalg.norm(v)  # off the vertex axis
+        subunit_A = self.ORIGIN + (shift + self._centre()) * self.PIXEL
+        subunit_path = str(tmp_path / "subunit.cmm")
+        ioutils.write_coords_to_cmm_file(subunit_A[np.newaxis, :], subunit_path)
+        vecs, coords = ico.vertex_subunit_vectors(subunit_path)
+        assert self._same_point_set(vecs, ico.symmetry_group().orbit(shift))
+        assert np.min(np.linalg.norm(coords - subunit_A, axis=1)) < 1e-6
+
+    # ------------------------------------------------------------------ signature / GUI
+
+    @pytest.mark.parametrize("method", ["fit_geometry", "recover_features"])
+    def test_use_map_origin_default_true_and_gui_ready(self, method):
+        # The agreed default is True, and the new boolean parameter must still
+        # map to a known GUI form widget.
+        import inspect
+        from cryocat.app import discovery
+
+        param = inspect.signature(getattr(assembly.IcosahedralComplex, method)).parameters["use_map_origin"]
+        assert param.default is True
+        entry = next(
+            (e for e in discovery.entries_for_class(assembly.IcosahedralComplex) if e.fn.__name__ == method), None
+        )
+        assert entry is not None
+        ready, reason = discovery.gui_ready(entry)
+        assert ready, reason
+
+
 # ---------------------------------------------------------------------------
 # Helpers for CnComplex tests
 # ---------------------------------------------------------------------------

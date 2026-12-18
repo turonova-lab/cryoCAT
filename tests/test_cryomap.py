@@ -1471,3 +1471,108 @@ def test_calculate_masked_fsc_non_cubic_raises_with_shape():
     vol = np.zeros((8, 8, 16), dtype=np.float32)
     with pytest.raises(ValueError, match=r"\(8, 8, 16\)"):
         calculate_masked_fsc(vol, vol)
+
+
+# ---------------------------------------------------------------------------
+# get_chimerax_origin: the origin ChimeraX assigns to a map (2026-12-18)
+# ---------------------------------------------------------------------------
+# ChimeraX saves marker positions (.cmm) in Å with voxel (i, j, k) of a map at
+# origin + voxel_size * (i, j, k). It takes that origin from the MRC header
+# origin field if set and valid, and otherwise from the start indices
+# (nxstart, nystart, nzstart) times the voxel size. These tests pin each branch
+# of that rule on tiny synthetic MRC files (12 x 10 x 8 voxels, 2 Å/voxel).
+
+
+def _write_origin_test_mrc(path, origin=(0.0, 0.0, 0.0), start=(0, 0, 0), axes=None, map_label=None):
+    """Write a small MRC file with the given header origin, start indices and axis order."""
+    import mrcfile
+
+    with mrcfile.new(str(path), overwrite=True) as mrc:
+        mrc.set_data(np.zeros((8, 10, 12), dtype=np.float32))  # (z, y, x) -> nx=12, ny=10, nz=8
+        mrc.voxel_size = 2.0
+        mrc.header.origin = origin
+        mrc.header.nxstart, mrc.header.nystart, mrc.header.nzstart = start
+        if axes is not None:
+            mrc.header.mapc, mrc.header.mapr, mrc.header.maps = axes
+        if map_label is not None:
+            mrc.header.map = map_label
+    return str(path)
+
+
+def test_get_chimerax_origin_uses_header_origin(tmp_path):
+    # A set, valid origin field wins over the start indices, and then agrees
+    # with get_metadata (which reads only that field).
+    path = _write_origin_test_mrc(tmp_path / "a.mrc", origin=(-120.0, 80.0, 40.0), start=(5, 6, 7))
+    origin = get_chimerax_origin(path)
+    assert isinstance(origin, tuple) and len(origin) == 3
+    assert np.allclose(origin, (-120.0, 80.0, 40.0))
+    assert np.allclose(origin, get_metadata(path)[2])
+
+
+def test_get_chimerax_origin_falls_back_to_start_indices(tmp_path):
+    # Origin field 0 but start indices set (common in older/CCP4-style files):
+    # ChimeraX uses start * voxel size. get_metadata reports 0 here, which is
+    # why markers must not be converted with get_metadata's origin.
+    path = _write_origin_test_mrc(tmp_path / "b.mrc", start=(5, -6, 7))
+    assert np.allclose(get_chimerax_origin(path), (10.0, -12.0, 14.0))
+    assert np.allclose(get_metadata(path)[2], (0.0, 0.0, 0.0))
+
+
+@pytest.mark.parametrize(
+    "bad_origin",
+    [
+        (np.nan, 0.0, 0.0),  # not a number
+        (np.inf, 0.0, 0.0),  # infinite
+        (1e20, 0.0, 0.0),  # so large that one voxel step does not change it (uninitialized)
+    ],
+)
+def test_get_chimerax_origin_invalid_origin_field_uses_start_indices(tmp_path, bad_origin):
+    # An unusable origin field is ignored, as in ChimeraX; the start indices are used instead.
+    path = _write_origin_test_mrc(tmp_path / "c.mrc", origin=bad_origin, start=(5, 6, 7))
+    assert np.allclose(get_chimerax_origin(path), (10.0, 12.0, 14.0))
+
+
+def test_get_chimerax_origin_implausible_start_indices_give_zero(tmp_path):
+    # Start indices far larger than the grid (more than 10x) are treated as
+    # uninitialized, so the origin is 0.
+    path = _write_origin_test_mrc(tmp_path / "d.mrc", start=(100000, 0, 0))
+    assert get_chimerax_origin(path) == (0.0, 0.0, 0.0)
+
+
+def test_get_chimerax_origin_follows_axis_order(tmp_path):
+    # With mapc, mapr, maps = 3, 2, 1 the columns run along z and the sections
+    # along x, so nxstart (column start) belongs to z and nzstart to x.
+    path = _write_origin_test_mrc(tmp_path / "e.mrc", start=(5, 6, 7), axes=(3, 2, 1))
+    assert np.allclose(get_chimerax_origin(path), (14.0, 12.0, 10.0))
+
+
+def test_get_chimerax_origin_old_style_file_ignores_origin_field(tmp_path):
+    # Without the "MAP " label (pre-MRC2000 file) ChimeraX does not read the
+    # origin field at all and uses the start indices.
+    path = _write_origin_test_mrc(
+        tmp_path / "f.mrc", origin=(-120.0, 80.0, 40.0), start=(5, 6, 7), map_label=b"\x00\x00\x00\x00"
+    )
+    assert np.allclose(get_chimerax_origin(path), (10.0, 12.0, 14.0))
+
+
+def test_get_chimerax_origin_all_zero(tmp_path):
+    # Origin field and start indices both 0: origin 0, as before.
+    path = _write_origin_test_mrc(tmp_path / "g.mrc")
+    assert get_chimerax_origin(path) == (0.0, 0.0, 0.0)
+
+
+def test_get_chimerax_origin_zero_for_em_and_ndarray(tmp_path):
+    # EM files and in-memory arrays carry no origin: ChimeraX places them at 0.
+    em_path = str(tmp_path / "h.em")
+    write(np.zeros((8, 8, 8), dtype=np.float32), em_path)
+    assert get_chimerax_origin(em_path) == (0.0, 0.0, 0.0)
+    assert get_chimerax_origin(np.zeros((4, 4, 4))) == (0.0, 0.0, 0.0)
+
+
+def test_get_chimerax_origin_unsupported_input_raises(tmp_path):
+    # Same accepted inputs as get_metadata: other extensions and non-path
+    # objects are rejected with a clear message.
+    with pytest.raises(ValueError, match="Unsupported file extension"):
+        get_chimerax_origin(str(tmp_path / "map.txt"))
+    with pytest.raises(ValueError, match="must be a path or an ndarray"):
+        get_chimerax_origin(42)

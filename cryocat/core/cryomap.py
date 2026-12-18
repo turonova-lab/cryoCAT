@@ -554,6 +554,91 @@ def get_metadata(
     return shape, pixel_size_a, origin_a
 
 
+def get_chimerax_origin(input_map: MapSource) -> tuple[float, float, float]:
+    """Return the origin (Å) that ChimeraX assigns to a map when opening it.
+
+    ChimeraX places voxel ``(i, j, k)`` of a map at ``origin + voxel_size * (i, j, k)``
+    (Å), and marker files saved in ChimeraX (``.cmm``) give positions in this frame.
+    Subtracting this origin from such marker positions gives positions measured from
+    voxel ``(0, 0, 0)`` of the map.
+
+    Parameters
+    ----------
+    input_map : MapSource
+        Path to an MRC file (``.mrc``, ``.ali``, ``.rec``, ``.st``) or an EM file
+        (``.em``), or an ndarray.
+
+    Returns
+    -------
+    tuple[float, float, float]
+        Origin (x, y, z) in Ångströms. ``(0.0, 0.0, 0.0)`` for EM files and ndarrays.
+
+    Raises
+    ------
+    ValueError
+        If the file extension is unsupported, or the input is neither a path nor an
+        ndarray.
+
+    See Also
+    --------
+    get_metadata : Returns the origin field of the MRC header only, which differs
+        from this origin for some files (see Notes).
+
+    Notes
+    -----
+    Follows the MRC reader of ChimeraX (``map_data/mrc/mrc_format.py``, checked
+    2026-12-18). The header origin (``xorigin``, ``yorigin``, ``zorigin``) is used if
+    the file is in MRC2000 format (``MAP`` label), the origin is not all zero and it
+    is valid: finite, and small enough that adding one voxel step still changes it
+    (uninitialized values, e.g. written by RELION 2.0, fail this). Otherwise the
+    start indices (``nxstart``, ``nystart``, ``nzstart``, in the axis order given by
+    ``mapc``, ``mapr``, ``maps``) times the voxel size are used, or 0 if a start
+    index is more than 10 times the largest grid dimension (uninitialized).
+
+    Cell angles are assumed to be 90°, as for cryo-EM/ET maps. An origin set
+    interactively in ChimeraX, or a model moved there, is not stored in the file
+    and is therefore not reflected. In ChimeraX's Map Coordinates panel the origin
+    is shown as "origin index" ``= -origin / voxel_size``.
+    """
+    if isinstance(input_map, np.ndarray):
+        return (0.0, 0.0, 0.0)
+    if not isinstance(input_map, (str, os.PathLike)):
+        raise ValueError(f"input_map must be a path or an ndarray, got {type(input_map).__name__}.")
+    path_str = os.fspath(input_map)
+    if path_str.endswith(".em"):
+        return (0.0, 0.0, 0.0)
+    if not re.search(r"\.(mrc|ali|rec|st)(\.\d+)?$", path_str):
+        raise ValueError(
+            f"Unsupported file extension for input_map={path_str!r}. " "Expected .mrc, .ali, .rec, .st, or .em."
+        )
+
+    with mrcfile.open(path_str, permissive=True, header_only=True) as mrc:
+        h = mrc.header
+        grid = np.array([h.mx, h.my, h.mz], dtype=float)
+        cell = np.array([h.cella.x, h.cella.y, h.cella.z], dtype=float)
+        origin = np.array([h.origin.x, h.origin.y, h.origin.z], dtype=float)
+        is_mrc2000 = bytes(h.map) == b"MAP "
+        axes = [int(h.mapc), int(h.mapr), int(h.maps)]
+        crs_start = [int(h.nxstart), int(h.nystart), int(h.nzstart)]
+        crs_size = [int(h.nx), int(h.ny), int(h.nz)]
+    step = cell / grid if np.all(grid > 0) and np.all(cell > 0) else np.ones(3)
+
+    # Header origin field, if set and usable (an origin too large to change by one voxel step is uninitialized).
+    valid = np.all(np.isfinite(origin)) and not np.any((step > 0) & (origin + step == origin))
+    if is_mrc2000 and np.any(origin != 0) and valid:
+        return (float(origin[0]), float(origin[1]), float(origin[2]))
+
+    # Otherwise the start indices, reordered from column/row/section to x/y/z.
+    crs_to_xyz = [a - 1 for a in axes] if sorted(axes) == [1, 2, 3] else [0, 1, 2]
+    xyz_to_crs = [crs_to_xyz.index(a) for a in range(3)]
+    start = np.array([crs_start[c] for c in xyz_to_crs], dtype=float)
+    size = [crs_size[c] for c in xyz_to_crs]
+    if np.any(np.abs(start) > 10 * max(np.max(grid), max(size))):
+        return (0.0, 0.0, 0.0)
+    origin_from_start = start * step
+    return (float(origin_from_start[0]), float(origin_from_start[1]), float(origin_from_start[2]))
+
+
 def write(
     data_to_write: np.ndarray,
     output_path: PathOrStr,
