@@ -586,20 +586,14 @@ def get_chimerax_origin(input_map: MapSource) -> tuple[float, float, float]:
 
     Notes
     -----
-    Follows the MRC reader of ChimeraX (``map_data/mrc/mrc_format.py``, checked
-    2026-12-18). The header origin (``xorigin``, ``yorigin``, ``zorigin``) is used if
-    the file is in MRC2000 format (``MAP`` label), the origin is not all zero and it
-    is valid: finite, and small enough that adding one voxel step still changes it
-    (uninitialized values, e.g. written by RELION 2.0, fail this). Otherwise the
-    start indices (``nxstart``, ``nystart``, ``nzstart``, in the axis order given by
+    Follows the MRC reader of ChimeraX. The header origin (``xorigin``, ``yorigin``, 
+    ``zorigin``) is used if the file is in MRC2000 format (``MAP`` label), the origin 
+    is not all zero and it is valid: finite, and small enough that adding one voxel 
+    step still changes it (uninitialized values fail this). Otherwise the start 
+    indices (``nxstart``, ``nystart``, ``nzstart``, in the axis order given by
     ``mapc``, ``mapr``, ``maps``) times the voxel size are used, or 0 if a start
-    index is more than 10 times the largest grid dimension (uninitialized).
+    index is more than 10 times the largest grid dimension (uninitialized)."""
 
-    Cell angles are assumed to be 90°, as for cryo-EM/ET maps. An origin set
-    interactively in ChimeraX, or a model moved there, is not stored in the file
-    and is therefore not reflected. In ChimeraX's Map Coordinates panel the origin
-    is shown as "origin index" ``= -origin / voxel_size``.
-    """
     if isinstance(input_map, np.ndarray):
         return (0.0, 0.0, 0.0)
     if not isinstance(input_map, (str, os.PathLike)):
